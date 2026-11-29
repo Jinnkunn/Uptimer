@@ -93,9 +93,7 @@ function samplePayload(now = 1_728_000_000) {
   };
 }
 
-function hydrateStoredRenderArtifact(
-  artifact: ReturnType<typeof buildHomepageRenderArtifact>,
-) {
+function hydrateStoredRenderArtifact(artifact: ReturnType<typeof buildHomepageRenderArtifact>) {
   if ('snapshot' in artifact) {
     return artifact;
   }
@@ -232,8 +230,11 @@ describe('snapshots/public-homepage', () => {
   });
 
   it('reads legacy homepage payloads but refuses to synthesize render artifacts on the read path', async () => {
-    const { bootstrap_mode: _ignoredMode, monitor_count_total: _ignoredCount, ...legacyPayload } =
-      samplePayload(190);
+    const {
+      bootstrap_mode: _ignoredMode,
+      monitor_count_total: _ignoredCount,
+      ...legacyPayload
+    } = samplePayload(190);
     const db = createFakeD1Database([
       {
         match: 'from public_snapshots',
@@ -286,7 +287,9 @@ describe('snapshots/public-homepage', () => {
     expect(artifact.preload_html).toContain('<path d="M');
     expect(artifact.preload_html).not.toContain('<rect ');
     expect(artifact.preload_html).not.toContain('#30');
-    expect(artifact.preload_html).not.toContain('more services will appear after the app finishes loading');
+    expect(artifact.preload_html).not.toContain(
+      'more services will appear after the app finishes loading',
+    );
   });
 
   it('returns null when homepage snapshot is too old or invalid', async () => {
@@ -334,9 +337,7 @@ describe('snapshots/public-homepage', () => {
 
     const storedRender = buildHomepageRenderArtifact(payload);
 
-    expect(boundArgs).toEqual([
-      ['homepage:artifact', 280, JSON.stringify(storedRender), 300, 360],
-    ]);
+    expect(boundArgs).toEqual([['homepage:artifact', 280, JSON.stringify(storedRender), 300, 360]]);
   });
 
   it('can bind homepage artifact writes to the current refresh lease', async () => {
@@ -371,7 +372,9 @@ describe('snapshots/public-homepage', () => {
     ]);
     expect(normalizedSql).toContain('from locks refresh_lock');
     expect(normalizedSql).toContain('refresh_lock.expires_at = ?7');
-    expect(normalizedSql).toContain("refresh_lock.expires_at > cast(strftime('%s', 'now') as integer)");
+    expect(normalizedSql).toContain(
+      "refresh_lock.expires_at > cast(strftime('%s', 'now') as integer)",
+    );
   });
 
   it('does not let an older homepage snapshot overwrite a newer one', async () => {
@@ -710,7 +713,8 @@ describe('snapshots/public-homepage', () => {
     const nextPayload = samplePayload(now);
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage',
@@ -804,12 +808,7 @@ describe('snapshots/public-homepage', () => {
 
     await vi.advanceTimersByTimeAsync(45_000);
 
-    expect(renewLease).toHaveBeenCalledWith(
-      db,
-      'snapshot:homepage:refresh',
-      now + 55,
-      now + 100,
-    );
+    expect(renewLease).toHaveBeenCalledWith(db, 'snapshot:homepage:refresh', now + 55, now + 100);
 
     resolveCompute?.(samplePayload(now));
     await refreshPromise;
@@ -870,7 +869,8 @@ describe('snapshots/public-homepage', () => {
     const artifactPayload = samplePayload(now - 60);
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage',
@@ -902,7 +902,8 @@ describe('snapshots/public-homepage', () => {
     let readCount = 0;
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => {
           readCount += 1;
           return [
@@ -950,7 +951,8 @@ describe('snapshots/public-homepage', () => {
     let readCount = 0;
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => {
           readCount += 1;
           return [
@@ -978,7 +980,8 @@ describe('snapshots/public-homepage', () => {
     const payload = samplePayload(now - 60);
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage',
@@ -1010,7 +1013,8 @@ describe('snapshots/public-homepage', () => {
     const futurePayload = samplePayload(now + 600);
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage',
@@ -1041,7 +1045,8 @@ describe('snapshots/public-homepage', () => {
     const mismatchedPayload = samplePayload(now - 120);
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage',
@@ -1100,7 +1105,7 @@ describe('snapshots/public-homepage', () => {
     const bodyReads: string[] = [];
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at from public_snapshots',
+        match: /select key, generated_at, updated_at(?:, body_revision)? from public_snapshots/,
         all: () => {
           metadataReads += 1;
           return [
@@ -1118,7 +1123,8 @@ describe('snapshots/public-homepage', () => {
         },
       },
       {
-        match: 'select generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         first: (args) => {
           const key = String(args[0]);
           bodyReads.push(key);
@@ -1154,7 +1160,8 @@ describe('snapshots/public-homepage', () => {
     const futurePayload = samplePayload(now + 600);
     const db = createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage:artifact',
@@ -1257,7 +1264,9 @@ describe('snapshots/public-homepage', () => {
           }
           return {
             generated_at: artifactGeneratedAt,
-            body_json: JSON.stringify(buildHomepageRenderArtifact(samplePayload(artifactGeneratedAt))),
+            body_json: JSON.stringify(
+              buildHomepageRenderArtifact(samplePayload(artifactGeneratedAt)),
+            ),
           };
         },
       },
@@ -1338,5 +1347,4 @@ describe('snapshots/public-homepage', () => {
       ],
     ]);
   });
-
 });

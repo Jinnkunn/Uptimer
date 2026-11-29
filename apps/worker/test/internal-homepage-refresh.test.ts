@@ -39,7 +39,10 @@ import {
   toHomepageSnapshotPayload,
   writeHomepageSnapshot,
 } from '../src/snapshots/public-homepage';
-import { didApplyStatusSnapshotWrite, prepareStatusSnapshotWrite } from '../src/snapshots/public-status';
+import {
+  didApplyStatusSnapshotWrite,
+  prepareStatusSnapshotWrite,
+} from '../src/snapshots/public-status';
 import { primeStatusSnapshotCache } from '../src/snapshots/public-status-read';
 import { createFakeD1Database } from './helpers/fake-d1';
 
@@ -130,12 +133,16 @@ function createStatusSnapshot(now: number) {
   };
 }
 
-function createEnv(now: number, statusSnapshot: ReturnType<typeof createStatusSnapshot> | null = null): Env {
+function createEnv(
+  now: number,
+  statusSnapshot: ReturnType<typeof createStatusSnapshot> | null = null,
+): Env {
   const baseSnapshot = createBaseSnapshot(now);
   return {
     DB: createFakeD1Database([
       {
-        match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         all: () => [
           {
             key: 'homepage',
@@ -156,7 +163,8 @@ function createEnv(now: number, statusSnapshot: ReturnType<typeof createStatusSn
         ],
       },
       {
-        match: 'select generated_at, updated_at, body_json from public_snapshots',
+        match:
+          /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
         first: () =>
           statusSnapshot
             ? {
@@ -360,12 +368,10 @@ describe('internal homepage refresh route', () => {
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
     const env = createEnv(now);
     const baseSnapshot = createBaseSnapshot(now);
-    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue(
-      {
-        ...baseSnapshot,
-        generated_at: now,
-      } as never,
-    );
+    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue({
+      ...baseSnapshot,
+      generated_at: now,
+    } as never);
     const statusPayload = {
       generated_at: now,
       site_title: 'Status Hub',
@@ -466,7 +472,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           all: () => [
             {
               key: 'homepage',
@@ -477,7 +484,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: (args) => {
             const [key] = args as [string];
             if (key !== 'homepage') {
@@ -570,7 +578,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: (args) => {
             const [key] = args as [string];
             if (key !== 'homepage') {
@@ -832,12 +841,10 @@ describe('internal homepage refresh route', () => {
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
     const env = createEnv(now);
     const baseSnapshot = createBaseSnapshot(now);
-    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue(
-      {
-        ...baseSnapshot,
-        generated_at: now,
-      } as never,
-    );
+    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue({
+      ...baseSnapshot,
+      generated_at: now,
+    } as never);
     vi.mocked(didApplyHomepageSnapshotWrite).mockReturnValue(false);
 
     const res = await worker.fetch(
@@ -868,12 +875,10 @@ describe('internal homepage refresh route', () => {
     vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
     const env = createEnv(now);
     const baseSnapshot = createBaseSnapshot(now);
-    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue(
-      {
-        ...baseSnapshot,
-        generated_at: now,
-      } as never,
-    );
+    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue({
+      ...baseSnapshot,
+      generated_at: now,
+    } as never);
     vi.mocked(tryComputePublicStatusPayloadFromScheduledRuntimeUpdates).mockResolvedValue({
       generated_at: now,
       site_title: 'Status Hub',
@@ -934,12 +939,10 @@ describe('internal homepage refresh route', () => {
     vi.spyOn(Date, 'now').mockImplementation(() => currentNowMs);
     const env = createEnv(now);
     const baseSnapshot = createBaseSnapshot(now);
-    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue(
-      {
-        ...baseSnapshot,
-        generated_at: now,
-      } as never,
-    );
+    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue({
+      ...baseSnapshot,
+      generated_at: now,
+    } as never);
     vi.mocked(tryComputePublicStatusPayloadFromScheduledRuntimeUpdates).mockResolvedValue({
       generated_at: now,
       site_title: 'Status Hub',
@@ -1008,7 +1011,8 @@ describe('internal homepage refresh route', () => {
     const env = {
       DB: createFakeD1Database([
         {
-          match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           all: () => [
             {
               key: 'homepage',
@@ -1019,7 +1023,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: (args) =>
             args[0] === 'monitor-runtime'
               ? {
@@ -1097,7 +1102,8 @@ describe('internal homepage refresh route', () => {
     const env = {
       DB: createFakeD1Database([
         {
-          match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           all: () => [
             {
               key: 'homepage',
@@ -1108,7 +1114,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: () => null,
         },
       ]),
@@ -1156,7 +1163,8 @@ describe('internal homepage refresh route', () => {
     const env = {
       DB: createFakeD1Database([
         {
-          match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           all: () => [
             {
               key: 'homepage',
@@ -1167,7 +1175,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: () => null,
         },
       ]),
@@ -1248,7 +1257,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           all: () => [
             {
               key: 'homepage',
@@ -1259,7 +1269,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: () => null,
         },
       ]),
@@ -1305,7 +1316,8 @@ describe('internal homepage refresh route', () => {
     const env = {
       DB: createFakeD1Database([
         {
-          match: 'select key, generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select key, generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           all: () => [
             {
               key: 'homepage',
@@ -1326,7 +1338,8 @@ describe('internal homepage refresh route', () => {
           ],
         },
         {
-          match: 'select generated_at, updated_at, body_json from public_snapshots',
+          match:
+            /select generated_at, updated_at(?:, body_revision)?, body_json from public_snapshots/,
           first: () => null,
         },
       ]),
@@ -1457,12 +1470,10 @@ describe('internal homepage refresh route', () => {
     const env = createEnv(now, statusSnapshot);
     (env as unknown as Record<string, unknown>).UPTIMER_TRACE_TOKEN = 'expected-token';
     const baseSnapshot = createBaseSnapshot(now);
-    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue(
-      {
-        ...baseSnapshot,
-        generated_at: now,
-      } as never,
-    );
+    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue({
+      ...baseSnapshot,
+      generated_at: now,
+    } as never);
     vi.mocked(tryComputePublicStatusPayloadFromScheduledRuntimeUpdates).mockResolvedValue({
       generated_at: now,
       site_title: 'Status Hub',
@@ -1541,12 +1552,10 @@ describe('internal homepage refresh route', () => {
       bodyJson: JSON.stringify(statusSnapshot),
       data: statusSnapshot,
     });
-    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue(
-      {
-        ...baseSnapshot,
-        generated_at: now,
-      } as never,
-    );
+    vi.mocked(tryComputePublicHomepagePayloadFromScheduledRuntimeUpdates).mockResolvedValue({
+      ...baseSnapshot,
+      generated_at: now,
+    } as never);
     vi.mocked(tryComputePublicStatusPayloadFromScheduledRuntimeUpdates).mockResolvedValue({
       ...statusSnapshot,
       generated_at: now,

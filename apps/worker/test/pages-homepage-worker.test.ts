@@ -27,7 +27,9 @@ function installDefaultCacheMock(
   return { put };
 }
 
-function makeEnv(indexHtml = '<!doctype html><html><head></head><body><div id="root"></div></body></html>') {
+function makeEnv(
+  indexHtml = '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+) {
   return {
     ASSETS: {
       fetch: vi.fn(async () => new Response(indexHtml, { status: 200 })),
@@ -187,17 +189,18 @@ describe('pages homepage worker', () => {
   it('injects the precomputed homepage artifact and updates the html cache on success', async () => {
     const { put } = installDefaultCacheMock(() => undefined);
     const env = makeEnv();
-    globalThis.fetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          generated_at: 1_728_000_000,
-          preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
-          snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
-          meta_title: 'Status Hub',
-          meta_description: 'Production',
-        }),
-        { status: 200 },
-      ),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            generated_at: 1_728_000_000,
+            preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
+            snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
+            meta_title: 'Status Hub',
+            meta_description: 'Production',
+          }),
+          { status: 200 },
+        ),
     ) as never;
 
     const res = await pageWorker.fetch(
@@ -212,23 +215,30 @@ describe('pages homepage worker', () => {
     expect(html).toContain('__UPTIMER_INITIAL_HOMEPAGE__');
     expect(html).not.toContain('__UPTIMER_INITIAL_STATUS__');
     expect(html).toContain('artifact preload');
+    const head = html.slice(0, html.indexOf('</head>'));
+    expect(head).toContain('<title>Status Hub</title>');
+    expect(head).toContain('name="description" content="Production"');
+    expect(head).toContain('property="og:url" content="https://status.example.com/"');
+
     expect(put).toHaveBeenCalledTimes(1);
   });
 
   it('sanitizes string snapshot_json payloads before inlining them into html', async () => {
     installDefaultCacheMock(() => undefined);
     const env = makeEnv();
-    globalThis.fetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          generated_at: 1_728_000_000,
-          preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
-          snapshot_json: '{"site_title":"Status Hub","note":"</script><script>globalThis.pwned=1</script>"}',
-          meta_title: 'Status Hub',
-          meta_description: 'Production',
-        }),
-        { status: 200 },
-      ),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            generated_at: 1_728_000_000,
+            preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
+            snapshot_json:
+              '{"site_title":"Status Hub","note":"</script><script>globalThis.pwned=1</script>"}',
+            meta_title: 'Status Hub',
+            meta_description: 'Production',
+          }),
+          { status: 200 },
+        ),
     ) as never;
 
     const res = await pageWorker.fetch(
@@ -245,21 +255,56 @@ describe('pages homepage worker', () => {
     expect(html).not.toContain('</script><script>globalThis.pwned=1</script>');
   });
 
+  it('keeps dollar sequences literal in both the browser and cache HTML', async () => {
+    const { put } = installDefaultCacheMock(() => undefined);
+    const env = makeEnv(
+      '<!doctype html><html><head><title>Old title</title></head><body><div id="root"></div></body></html>',
+    );
+    const title = 'Status $$ $& $\x60 $\x27';
+    const snapshot = { site_title: title };
+    const markup = '<div id="uptimer-preload"><main>$$ $&amp; $&#96; $&#39;</main></div>';
+    globalThis.fetch = vi.fn(async () =>
+      Response.json({
+        generated_at: Math.floor(Date.now() / 1000),
+        preload_html: markup,
+        snapshot_json: JSON.stringify(snapshot),
+        meta_title: title,
+        meta_description: title,
+      }),
+    ) as never;
+
+    const response = await pageWorker.fetch(
+      new Request('https://status.example.com/', { headers: { Accept: 'text/html' } }),
+      env,
+      { waitUntil: vi.fn() },
+    );
+    const cached = put.mock.calls[0]?.[1];
+    expect(cached).toBeDefined();
+    const html = await response.text();
+    expect(await cached?.text()).toBe(html);
+    expect(cached?.headers.get('Cache-Control')).not.toBe(response.headers.get('Cache-Control'));
+    expect(html).toContain('<title>Status $$ $&amp; $\x60 $&#39;</title>');
+    expect(html).toContain('content="Status $$ $&amp; $\x60 $&#39;"');
+    expect(html).toContain(markup + '<div id="root"></div>');
+    expect(html).toContain(`globalThis.__UPTIMER_INITIAL_HOMEPAGE__=${JSON.stringify(snapshot)};`);
+  });
+
   it('rejects homepage artifacts whose preload_html contains executable markup', async () => {
     installDefaultCacheMock(() => undefined);
     const env = makeEnv();
-    globalThis.fetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          generated_at: 1_728_000_000,
-          preload_html:
-            '<div id="uptimer-preload"><img src=x onerror="globalThis.pwned=1" /></div>',
-          snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
-          meta_title: 'Status Hub',
-          meta_description: 'Production',
-        }),
-        { status: 200 },
-      ),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            generated_at: 1_728_000_000,
+            preload_html:
+              '<div id="uptimer-preload"><img src=x onerror="globalThis.pwned=1" /></div>',
+            snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
+            meta_title: 'Status Hub',
+            meta_description: 'Production',
+          }),
+          { status: 200 },
+        ),
     ) as never;
 
     const res = await pageWorker.fetch(
@@ -284,17 +329,18 @@ describe('pages homepage worker', () => {
       installDefaultCacheMock(() => undefined);
       const env = makeEnv();
       const nowSec = Math.floor(Date.now() / 1000);
-      globalThis.fetch = vi.fn(async () =>
-        new Response(
-          JSON.stringify({
-            generated_at: nowSec + 3_600,
-            preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
-            snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
-            meta_title: 'Status Hub',
-            meta_description: 'Production',
-          }),
-          { status: 200 },
-        ),
+      globalThis.fetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              generated_at: nowSec + 3_600,
+              preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
+              snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
+              meta_title: 'Status Hub',
+              meta_description: 'Production',
+            }),
+            { status: 200 },
+          ),
       ) as never;
 
       const res = await pageWorker.fetch(
@@ -358,22 +404,29 @@ describe('pages homepage worker', () => {
       },
     });
     const env = makeEnv();
-    env.ASSETS.fetch = vi.fn(async () => new Response('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-      status: 200,
-      headers: { 'Set-Cookie': 'cf=1' },
-    }));
+    env.ASSETS.fetch = vi.fn(
+      async () =>
+        new Response(
+          '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+          {
+            status: 200,
+            headers: { 'Set-Cookie': 'cf=1' },
+          },
+        ),
+    );
 
-    globalThis.fetch = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          generated_at: 1_728_000_000,
-          preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
-          snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
-          meta_title: 'Status Hub',
-          meta_description: 'Production',
-        }),
-        { status: 200 },
-      ),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            generated_at: 1_728_000_000,
+            preload_html: '<div id="uptimer-preload"><main>artifact preload</main></div>',
+            snapshot_json: JSON.stringify({ site_title: 'Status Hub' }),
+            meta_title: 'Status Hub',
+            meta_description: 'Production',
+          }),
+          { status: 200 },
+        ),
     ) as never;
 
     const res = await pageWorker.fetch(
@@ -397,11 +450,15 @@ describe('pages homepage worker', () => {
   it('strips Set-Cookie from fallback html responses served directly to the browser', async () => {
     installDefaultCacheMock(() => undefined);
     const env = makeEnv();
-    env.ASSETS.fetch = vi.fn(async () =>
-      new Response('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
-        status: 200,
-        headers: { 'Set-Cookie': 'cf=1' },
-      }),
+    env.ASSETS.fetch = vi.fn(
+      async () =>
+        new Response(
+          '<!doctype html><html><head></head><body><div id="root"></div></body></html>',
+          {
+            status: 200,
+            headers: { 'Set-Cookie': 'cf=1' },
+          },
+        ),
     );
     globalThis.fetch = vi.fn(async () => {
       throw new Error('network failed');
@@ -710,9 +767,7 @@ describe('pages homepage worker', () => {
     globalThis.fetch = upstreamFetch as never;
 
     const res = await pageWorker.fetch(
-      new Request(
-        'https://status.example.com/api/v1/internal%2525252Frefresh%2525252Fhomepage',
-      ),
+      new Request('https://status.example.com/api/v1/internal%2525252Frefresh%2525252Fhomepage'),
       env,
       { waitUntil: vi.fn() },
     );
@@ -971,18 +1026,19 @@ describe('pages homepage worker', () => {
   it('strips hop-by-hop headers from proxied api responses', async () => {
     installDefaultCacheMock(() => undefined);
     const env = makeEnv();
-    globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          Connection: 'keep-alive, X-Up',
-          'Keep-Alive': 'timeout=5',
-          'Proxy-Connection': 'keep-alive',
-          'Transfer-Encoding': 'chunked',
-          'X-Up': 'secret',
-          'Content-Type': 'application/json; charset=utf-8',
-        },
-      }),
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            Connection: 'keep-alive, X-Up',
+            'Keep-Alive': 'timeout=5',
+            'Proxy-Connection': 'keep-alive',
+            'Transfer-Encoding': 'chunked',
+            'X-Up': 'secret',
+            'Content-Type': 'application/json; charset=utf-8',
+          },
+        }),
     ) as never;
 
     const res = await pageWorker.fetch(
@@ -1150,14 +1206,15 @@ describe('pages homepage worker', () => {
   it('strips Set-Cookie from proxied api responses', async () => {
     installDefaultCacheMock(() => undefined);
     const env = makeEnv();
-    const upstreamFetch = vi.fn(async () =>
-      new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Set-Cookie': 'session=1; HttpOnly; Secure',
-        },
-      }),
+    const upstreamFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Set-Cookie': 'session=1; HttpOnly; Secure',
+          },
+        }),
     );
     globalThis.fetch = upstreamFetch as never;
 

@@ -10,7 +10,7 @@ The following are implemented and deployed:
 - Storage: D1 schema + migrations (monitors/state/results/outages/incidents/maintenance/notifications/settings/snapshots)
 - Public: status snapshot, status page payload (monitors + heartbeat bars + 60d uptime bars + incidents + maintenance), latency/uptime/outages endpoints
 - Admin: monitor CRUD + test, runtime state display, pause/resume, notification channel CRUD + test, incidents CRUD + updates + resolve, maintenance windows CRUD, analytics + CSV exports, settings
-- CI/CD: GitHub Actions (lint + typecheck + test + auto-deploy), Node 24 JavaScript action preflight, post-deploy smoke checks
+- CI/CD: GitHub Actions (lint + typecheck + test), reviewed Plan/Apply deployment, and post-deploy smoke checks
 
 ## Remaining Gaps
 

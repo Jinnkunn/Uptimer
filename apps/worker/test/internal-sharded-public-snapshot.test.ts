@@ -364,7 +364,10 @@ describe('internal sharded public snapshot assembler route', () => {
       write_count: 2,
     });
     expect(writes.map((args) => args[0])).toEqual(['homepage', 'homepage:artifact']);
-    const artifact = JSON.parse(writes[1]![2] as string) as { preload_html?: string; snapshot?: unknown };
+    const artifact = JSON.parse(writes[1]![2] as string) as {
+      preload_html?: string;
+      snapshot?: unknown;
+    };
     expect(artifact.preload_html).toContain('uptimer-preload');
     expect(artifact.snapshot).toMatchObject({ generated_at: 1_700_000_000 });
   });
@@ -437,7 +440,10 @@ describe('internal sharded public snapshot assembler route', () => {
       write_count: 2,
     });
     expect(writes.map((args) => args[0])).toEqual(['homepage', 'homepage:artifact']);
-    const artifact = JSON.parse(writes[1]![2] as string) as { preload_html?: string; snapshot?: unknown };
+    const artifact = JSON.parse(writes[1]![2] as string) as {
+      preload_html?: string;
+      snapshot?: unknown;
+    };
     expect(artifact.preload_html).toContain('PRE-RENDERED API');
     expect(artifact.snapshot).toMatchObject({ generated_at: homepage.generated_at });
   });
@@ -603,8 +609,22 @@ describe('internal sharded public snapshot continuation route', () => {
     expect(waitUntil).toHaveBeenCalledTimes(2);
     await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
     await expect(Promise.all(selfRequests.map((request) => request.json()))).resolves.toEqual([
-      { step: 'seed', kind: 'homepage', part: 'envelope', monitor_offset: 0, monitor_limit: 2 },
-      { step: 'seed', kind: 'status', part: 'envelope', monitor_offset: 0, monitor_limit: 2 },
+      {
+        step: 'seed',
+        kind: 'homepage',
+        part: 'envelope',
+        monitor_offset: 0,
+        monitor_limit: 2,
+        generation_at: expect.any(Number),
+      },
+      {
+        step: 'seed',
+        kind: 'status',
+        part: 'envelope',
+        monitor_offset: 0,
+        monitor_limit: 2,
+        generation_at: expect.any(Number),
+      },
     ]);
   });
 
@@ -677,6 +697,7 @@ describe('internal sharded public snapshot continuation route', () => {
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
     await expect(selfRequests[0]!.json()).resolves.toEqual({
+      generation_at: expect.any(Number),
       step: 'runtime',
       update_offset: 1,
       update_limit: 1,
@@ -816,6 +837,7 @@ describe('internal sharded public snapshot continuation route', () => {
       '/api/v1/internal/continue/sharded-public-snapshot',
     );
     await expect(selfRequests[0]!.json()).resolves.toEqual({
+      generation_at: expect.any(Number),
       step: 'assemble',
       kind: 'status',
     });
@@ -880,6 +902,7 @@ describe('internal sharded public snapshot continuation route', () => {
     await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
     expect(continuationBodyRead).toHaveBeenCalledTimes(1);
     await expect(selfRequests[0]!.json()).resolves.toEqual({
+      generation_at: expect.any(Number),
       step: 'artifact',
       kind: 'homepage',
       generated_at: 1_700_000_000,
@@ -893,8 +916,7 @@ describe('internal sharded public snapshot continuation route', () => {
       DB: createFakeD1Database([
         {
           match: (sql) =>
-            sql.includes('select generated_at from public_snapshots') &&
-            !sql.includes('body_json'),
+            sql.includes('select generated_at from public_snapshots') && !sql.includes('body_json'),
           first: (args) => (args[0] === 'homepage' ? { generated_at: payload.generated_at } : null),
         },
         {
@@ -950,7 +972,10 @@ describe('internal sharded public snapshot continuation route', () => {
       continued: false,
     });
     expect(writes.map((args) => args[0])).toEqual(['homepage:artifact']);
-    const artifact = JSON.parse(writes[0]![2] as string) as { preload_html?: string; snapshot?: unknown };
+    const artifact = JSON.parse(writes[0]![2] as string) as {
+      preload_html?: string;
+      snapshot?: unknown;
+    };
     expect(artifact.preload_html).toContain('uptimer-preload');
     expect(artifact.snapshot).toMatchObject({ generated_at: payload.generated_at });
   });
@@ -963,8 +988,7 @@ describe('internal sharded public snapshot continuation route', () => {
       DB: createFakeD1Database([
         {
           match: (sql) =>
-            sql.includes('select generated_at from public_snapshots') &&
-            !sql.includes('body_json'),
+            sql.includes('select generated_at from public_snapshots') && !sql.includes('body_json'),
           first: (args) => {
             if (args[0] === 'homepage') return { generated_at: payload.generated_at };
             if (args[0] === 'homepage:artifact') return { generated_at: payload.generated_at };
@@ -1017,12 +1041,11 @@ describe('internal sharded public snapshot continuation route', () => {
       generated_at: payload.generated_at,
       published: false,
       artifact_published: false,
-      write_count: 1,
+      write_count: 0,
       skipped: 'current_artifact',
       continued: false,
     });
-    expect(touches).toHaveLength(1);
-    expect(touches[0]?.slice(0, 2)).toEqual(['homepage:artifact', payload.generated_at]);
+    expect(touches).toHaveLength(0);
     expect(inserts).toHaveLength(0);
   });
 });

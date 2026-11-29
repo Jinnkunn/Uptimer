@@ -68,11 +68,11 @@ function canonicalizeApiPathname(pathname) {
 }
 
 function resolveApiRequestPath(pathname) {
-  const normalizedRawPathname = normalizeApiPathname(pathname).replace(/[\u0000-\u001f\u007f]+/g, '');
-  if (
-    normalizedRawPathname !== API_PREFIX &&
-    !normalizedRawPathname.startsWith(`${API_PREFIX}/`)
-  ) {
+  const normalizedRawPathname = normalizeApiPathname(pathname).replace(
+    /[\u0000-\u001f\u007f]+/g,
+    '',
+  );
+  if (normalizedRawPathname !== API_PREFIX && !normalizedRawPathname.startsWith(`${API_PREFIX}/`)) {
     return null;
   }
   if (hasInvalidPercentEncoding(normalizedRawPathname)) {
@@ -111,7 +111,9 @@ function hasNonEmptyHeader(request, name) {
 
 function isInternalApiPath(pathname) {
   const canonicalPathname = normalizeApiPathname(pathname);
-  return canonicalPathname === '/api/v1/internal' || canonicalPathname.startsWith('/api/v1/internal/');
+  return (
+    canonicalPathname === '/api/v1/internal' || canonicalPathname.startsWith('/api/v1/internal/')
+  );
 }
 
 function isGetOnlyPublicApiPath(pathname) {
@@ -125,7 +127,8 @@ function isAllowedApiOriginUrl(url) {
 }
 
 function resolveApiOriginUrl(env) {
-  const apiOrigin = typeof env?.UPTIMER_API_ORIGIN === 'string' ? env.UPTIMER_API_ORIGIN.trim() : '';
+  const apiOrigin =
+    typeof env?.UPTIMER_API_ORIGIN === 'string' ? env.UPTIMER_API_ORIGIN.trim() : '';
   if (!apiOrigin) return null;
 
   try {
@@ -164,7 +167,9 @@ function resolveSensitiveApiOriginUrl(env) {
 function buildApiProxyUrl(url, env, apiOriginOverride, apiPathname) {
   const apiOrigin = apiOriginOverride || resolveApiOriginUrl(env);
   const apiPath =
-    typeof apiPathname === 'string' ? apiPathname : resolveApiRequestPath(url.pathname)?.canonicalPathname;
+    typeof apiPathname === 'string'
+      ? apiPathname
+      : resolveApiRequestPath(url.pathname)?.canonicalPathname;
   if (!apiOrigin || !apiPath) return null;
   return new URL(`${apiPath}${url.search}`, apiOrigin);
 }
@@ -188,7 +193,9 @@ function canForwardSensitiveHeaders(upstreamUrl, requestUrl, trustedSensitiveOri
 }
 
 function hasSensitiveProxyHeaders(request) {
-  return hasNonEmptyHeader(request, 'Authorization') || hasNonEmptyHeader(request, TRACE_TOKEN_HEADER);
+  return (
+    hasNonEmptyHeader(request, 'Authorization') || hasNonEmptyHeader(request, TRACE_TOKEN_HEADER)
+  );
 }
 
 function normalizeHeaderName(name) {
@@ -353,7 +360,9 @@ function buildApiPreflightResponse(request, canonicalPathname) {
 }
 
 function buildApiMethodNotAllowedResponse(request, canonicalPathname) {
-  const allowedMethods = isGetOnlyPublicApiPath(canonicalPathname) ? 'GET, OPTIONS' : CORS_ALLOW_METHODS;
+  const allowedMethods = isGetOnlyPublicApiPath(canonicalPathname)
+    ? 'GET, OPTIONS'
+    : CORS_ALLOW_METHODS;
   const res = jsonError(405, 'METHOD_NOT_ALLOWED', 'Method Not Allowed');
   res.headers.set('Allow', allowedMethods);
   res.headers.set('Cache-Control', 'no-store');
@@ -376,7 +385,8 @@ function resolveTraceContext(request, env) {
   const enabled = normalizeTruthyHeader(request.headers.get(TRACE_HEADER));
   if (!enabled) return null;
 
-  const tokenEnv = typeof env?.UPTIMER_TRACE_TOKEN === 'string' ? env.UPTIMER_TRACE_TOKEN.trim() : '';
+  const tokenEnv =
+    typeof env?.UPTIMER_TRACE_TOKEN === 'string' ? env.UPTIMER_TRACE_TOKEN.trim() : '';
   const fallbackEnvToken = typeof env?.TRACE_TOKEN === 'string' ? env.TRACE_TOKEN.trim() : '';
   const expectedToken = tokenEnv || fallbackEnvToken;
   if (!expectedToken) return null;
@@ -432,7 +442,10 @@ function resolveTraceContext(request, env) {
   function toServerTiming(prefix = 'p') {
     const p = prefix && String(prefix).trim().length > 0 ? `${String(prefix).trim()}_` : '';
     return spans
-      .map((span) => `${(p + span.name).replace(/[^a-zA-Z0-9_.-]/g, '_')};dur=${span.durMs.toFixed(2)}`)
+      .map(
+        (span) =>
+          `${(p + span.name).replace(/[^a-zA-Z0-9_.-]/g, '_')};dur=${span.durMs.toFixed(2)}`,
+      )
       .join(', ');
   }
 
@@ -590,10 +603,12 @@ function sanitizeHomepagePreloadHtml(value) {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (/<\s*script\b/i.test(trimmed)) return null;
-  if (/\bon[a-z]+\s*=/i.test(trimmed)) return null;
-  if (/\bjavascript\s*:/i.test(trimmed)) return null;
-  if (/<\s*(iframe|object|embed|foreignobject|link|meta|style)\b/i.test(trimmed)) return null;
+  if (
+    /<\s*(?:script|iframe|object|embed|foreignobject|link|meta|style)\b|\bon[a-z]+\s*=|\bjavascript\s*:/i.test(
+      trimmed,
+    )
+  )
+    return null;
   return trimmed;
 }
 
@@ -713,13 +728,6 @@ function buildHomepageCacheHit(cached, ageSeconds) {
   return hit;
 }
 
-function upsertHeadTag(html, pattern, tag) {
-  if (pattern.test(html)) {
-    return html.replace(pattern, tag);
-  }
-  return html.replace('</head>', `  ${tag}\n</head>`);
-}
-
 function injectStatusMetaTags(html, artifact, url) {
   const siteTitle = normalizeSnapshotText(artifact?.meta_title, 'Uptimer');
   const siteDescription = normalizeSnapshotText(
@@ -734,55 +742,59 @@ function injectStatusMetaTags(html, artifact, url) {
   const escapedDescription = escapeHtml(siteDescription);
   const escapedUrl = escapeHtml(pageUrl);
 
-  let injected = html;
-  injected = upsertHeadTag(injected, /<title>[^<]*<\/title>/i, `<title>${escapedTitle}</title>`);
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+name=["']description["'][^>]*>/i,
-    `<meta name="description" content="${escapedDescription}" />`,
+  const tags = new Map([
+    ['title', `<title>${escapedTitle}</title>`],
+    ['name:description', `<meta name="description" content="${escapedDescription}" />`],
+    ['property:og:type', '<meta property="og:type" content="website" />'],
+    ['property:og:title', `<meta property="og:title" content="${escapedTitle}" />`],
+    [
+      'property:og:description',
+      `<meta property="og:description" content="${escapedDescription}" />`,
+    ],
+    ['property:og:site_name', `<meta property="og:site_name" content="${escapedTitle}" />`],
+    ['property:og:url', `<meta property="og:url" content="${escapedUrl}" />`],
+    ['name:twitter:card', '<meta name="twitter:card" content="summary" />'],
+    ['name:twitter:title', `<meta name="twitter:title" content="${escapedTitle}" />`],
+    [
+      'name:twitter:description',
+      `<meta name="twitter:description" content="${escapedDescription}" />`,
+    ],
+  ]);
+  const injected = html.replace(
+    /<title>[^<]*<\/title>|<meta[^>]+(name|property)=["']([^"']+)["'][^>]*>/gi,
+    (tag, attribute, value) => {
+      const key = attribute ? `${attribute.toLowerCase()}:${value.toLowerCase()}` : 'title';
+      const replacement = tags.get(key);
+      if (replacement === undefined) return tag;
+      tags.delete(key);
+      return replacement;
+    },
   );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+property=["']og:type["'][^>]*>/i,
-    '<meta property="og:type" content="website" />',
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+property=["']og:title["'][^>]*>/i,
-    `<meta property="og:title" content="${escapedTitle}" />`,
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+property=["']og:description["'][^>]*>/i,
-    `<meta property="og:description" content="${escapedDescription}" />`,
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+property=["']og:site_name["'][^>]*>/i,
-    `<meta property="og:site_name" content="${escapedTitle}" />`,
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+property=["']og:url["'][^>]*>/i,
-    `<meta property="og:url" content="${escapedUrl}" />`,
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+name=["']twitter:card["'][^>]*>/i,
-    '<meta name="twitter:card" content="summary" />',
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+name=["']twitter:title["'][^>]*>/i,
-    `<meta name="twitter:title" content="${escapedTitle}" />`,
-  );
-  injected = upsertHeadTag(
-    injected,
-    /<meta[^>]+name=["']twitter:description["'][^>]*>/i,
-    `<meta name="twitter:description" content="${escapedDescription}" />`,
-  );
+  if (!tags.size) return injected;
+  return injected.replace('</head>', () => {
+    return [...tags.values()].map((tag) => `  ${tag}\n`).join('') + '</head>';
+  });
+}
 
-  return injected;
+function injectHomepage(html, artifact, url) {
+  const page = injectStatusMetaTags(html, artifact, url);
+  const root = '<div id="root"></div>';
+  const headEnd = '</head>';
+  let foundHead = false;
+  let foundRoot = false;
+
+  // Search the small HTML shell once and insert the two large strings literally.
+  return page.replace(/<\/head>|<div id="root"><\/div>/g, (marker) => {
+    if (marker === headEnd && !foundHead) {
+      foundHead = true;
+      return `  ${HOMEPAGE_PRELOAD_STYLE_TAG}\n  <script>globalThis.__UPTIMER_INITIAL_HOMEPAGE__=${artifact.snapshot_inline_json};</script>\n${headEnd}`;
+    }
+    if (marker === root && !foundRoot) {
+      foundRoot = true;
+      return artifact.preload_html + root;
+    }
+    return marker;
+  });
 }
 
 function buildMinimalIndexHtml(title = 'Uptimer') {
@@ -841,9 +853,7 @@ async function fetchPublicHomepageArtifact(env, trace, now) {
 
     if (!resp.ok) return null;
 
-    const data = trace
-      ? await trace.timeAsync('api_json', () => resp.json())
-      : await resp.json();
+    const data = trace ? await trace.timeAsync('api_json', () => resp.json()) : await resp.json();
     return normalizeHomepageArtifactPayload(data, now);
   } catch {
     return null;
@@ -910,7 +920,10 @@ async function proxyApiRequest(request, env, trace, apiPathname) {
 
   if (hasSensitiveHeaders && !canForwardSensitiveHeaders(upstreamUrl, url, sensitiveApiOrigin)) {
     if (trace) {
-      trace.setLabel('auth_forward', hasNonEmptyHeader(request, 'Authorization') ? 'blocked' : 'none');
+      trace.setLabel(
+        'auth_forward',
+        hasNonEmptyHeader(request, 'Authorization') ? 'blocked' : 'none',
+      );
       trace.setLabel(
         'trace_token_forward',
         hasNonEmptyHeader(request, TRACE_TOKEN_HEADER) ? 'blocked' : 'none',
@@ -1088,14 +1101,17 @@ export default {
           }
         }
 
-        const base = trace
-          ? await trace.timeAsync('index_fetch', () => fetchIndexHtml(env, url))
-          : await fetchIndexHtml(env, url);
+        // Neither fetch depends on the other. Avoid an entire origin RTT on cold HTML.
+        const [base, artifact] = await Promise.all([
+          trace
+            ? trace.timeAsync('index_fetch', () => fetchIndexHtml(env, url))
+            : fetchIndexHtml(env, url),
+          fetchPublicHomepageArtifact(env, trace, now),
+        ]);
         const html = trace
           ? await trace.timeAsync('index_text', () => base.text())
           : await base.text();
 
-        const artifact = await fetchPublicHomepageArtifact(env, trace, now);
         if (!artifact) {
           if (cached) {
             const cachedGeneratedAt = readGeneratedAtHeader(cached);
@@ -1136,39 +1152,12 @@ export default {
           );
         }
 
-        const generatedAt =
-          typeof artifact.generated_at === 'number' ? artifact.generated_at : now;
+        const generatedAt = typeof artifact.generated_at === 'number' ? artifact.generated_at : now;
         const age = computeHomepageAge(now, generatedAt) ?? 0;
 
-        const snapshotInlineJson = artifact.snapshot_inline_json;
-
-        let injected = trace
-          ? trace.time('inject_root', () =>
-              html.replace(
-                '<div id="root"></div>',
-                `${artifact.preload_html}<div id="root"></div>`,
-              ),
-            )
-          : html.replace(
-              '<div id="root"></div>',
-              `${artifact.preload_html}<div id="root"></div>`,
-            );
-
-        injected = trace
-          ? trace.time('inject_meta', () => injectStatusMetaTags(injected, artifact, url))
-          : injectStatusMetaTags(injected, artifact, url);
-
-        injected = trace
-          ? trace.time('inject_bootstrap', () =>
-              injected.replace(
-                '</head>',
-                `  ${HOMEPAGE_PRELOAD_STYLE_TAG}\n  <script>globalThis.__UPTIMER_INITIAL_HOMEPAGE__=${snapshotInlineJson};</script>\n</head>`,
-              ),
-            )
-          : injected.replace(
-              '</head>',
-              `  ${HOMEPAGE_PRELOAD_STYLE_TAG}\n  <script>globalThis.__UPTIMER_INITIAL_HOMEPAGE__=${snapshotInlineJson};</script>\n</head>`,
-            );
+        const injected = trace
+          ? trace.time('inject_html', () => injectHomepage(html, artifact, url))
+          : injectHomepage(html, artifact, url);
 
         const headers = sanitizeHtmlResponseHeaders(base.headers);
         headers.set('Content-Type', 'text/html; charset=utf-8');
@@ -1176,22 +1165,20 @@ export default {
         headers.append('Vary', 'Accept');
         headers.delete('Location');
 
+        const body = new TextEncoder().encode(injected);
         const resp = trace
-          ? trace.time('resp_build', () => new Response(injected, { status: 200, headers }))
-          : new Response(injected, { status: 200, headers });
-
-        const cacheHeaders = new Headers(headers);
-        cacheHeaders.set('Cache-Control', `public, max-age=${FALLBACK_HTML_MAX_AGE_SECONDS}`);
-        cacheHeaders.set(HOMEPAGE_CACHE_GENERATED_AT_HEADER, `${generatedAt}`);
-        cacheHeaders.delete('Set-Cookie');
-        const cacheResp = trace
-          ? trace.time('cache_resp_build', () =>
-              new Response(injected, { status: 200, headers: cacheHeaders }),
-            )
-          : new Response(injected, { status: 200, headers: cacheHeaders });
+          ? trace.time('resp_build', () => new Response(body, { status: 200, headers }))
+          : new Response(body, { status: 200, headers });
 
         try {
           if (!trace || trace.mode !== 'bypass-cache') {
+            // The cache and client share the already encoded, bounded HTML body.
+            const cacheResp = new Response(body, { status: 200, headers });
+            cacheResp.headers.set(
+              'Cache-Control',
+              `public, max-age=${FALLBACK_HTML_MAX_AGE_SECONDS}`,
+            );
+            cacheResp.headers.set(HOMEPAGE_CACHE_GENERATED_AT_HEADER, `${generatedAt}`);
             ctx.waitUntil(caches.default.put(cacheKey, cacheResp).catch(() => undefined));
           } else if (trace) {
             trace.setLabel('cache_put', 'skip');
@@ -1204,7 +1191,7 @@ export default {
           trace.setLabel('path', 'inject');
           trace.setLabel('age', age);
           trace.setLabel('html_chars', injected.length);
-          trace.setLabel('payload_chars', snapshotInlineJson.length);
+          trace.setLabel('payload_chars', artifact.snapshot_inline_json.length);
         }
         return finalizeTraceResponse(resp, trace);
       }

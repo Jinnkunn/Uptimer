@@ -1,8 +1,10 @@
 # Application.md: Uptimer
 
+> 当前性能重构与 Free Plan 额度核对见 [Performance-Refactor.md](Performance-Refactor.md)；其中明确区分官方限制、本地证据与云端验收。
+
 Version: 0.1.0 (Draft, revised)
 Type: Technical Specification & Application Architecture
-Platform: Cloudflare Native (Workers + Pages + D1)
+Platform: Cloudflare Native (Workers + Pages + D1; optional single-Worker hosting)
 Last updated: 2026-01-28
 
 ---
@@ -22,7 +24,7 @@ Uptimer 是一个构建在 Cloudflare 边缘网络上的 Serverless 可用性监
 核心目标：
 
 - Zero-Ops：无服务器、无容器、无自建数据库实例。
-- Cloudflare-native：Workers 负责 API 与定时探测；Pages 承载 Web UI；D1 存储配置与历史数据。
+- Cloudflare-native：Workers 负责 API 与定时探测；Pages 承载 Web UI（默认）；也可选择 single_worker 将 SPA 作为 Worker 静态资源与 API 同源部署；D1 存储配置与历史数据。
 - 开箱即用：以「个人/中小团队」的可维护性、低成本、可定制为优先。
 
 差异化强调（需与 Cloudflare 运行时约束匹配）：
@@ -74,7 +76,7 @@ Uptimer 是一个构建在 Cloudflare 边缘网络上的 Serverless 可用性监
 
 Frontend (Dashboard + Status Page):
 
-- Host: Cloudflare Pages
+- Host: Cloudflare Pages（默认）或 Cloudflare Workers `[assets]`（`UPTIMER_DEPLOY_MODE=single_worker`）
 - Framework: React + Vite (TypeScript)
 - Styling: Tailwind CSS
 - Router: React Router
@@ -103,20 +105,20 @@ Storage:
 
 ### 5.1 组件划分
 
-- Pages Web：公共状态页 + 管理后台 UI。
+- Web 前端：公共状态页 + 管理后台 UI。默认部署在 Cloudflare Pages；`UPTIMER_DEPLOY_MODE=single_worker` 时作为 Worker `[assets]` 与 API 同源。
 - Worker API：对外 REST API（public/admin），聚合 D1 数据。
 - Worker Scheduler：Cron 触发的探测引擎（可与 API 同一个 Worker 模块）。
 - D1：配置、状态、事件与历史数据。
 - 外部通知：Webhook（Discord/Slack/Telegram/自定义）。
 
-### 5.2 架构图 (Conceptual)
+### 5.2 架构图 (Conceptual，默认 pages 模式)
 
 ```mermaid
 graph TD
   Visitor[访客] -->|HTTPS| Pages[Cloudflare Pages (UI)]
   Admin[管理员] -->|HTTPS| Pages
 
-  Pages -->|fetch /api| Worker[Cloudflare Worker (API)]
+  Pages -->|/api/* 代理| Worker[Cloudflare Worker (API)]
   Worker --> D1[(D1 Database)]
 
   Cron[Cron Trigger] --> Scheduler[Worker (scheduled: Monitor Engine)]
@@ -124,6 +126,8 @@ graph TD
   Scheduler -->|write results| D1
   Scheduler -->|webhook| Notify[外部通知]
 ```
+
+> `single_worker` 模式：Pages 节点替换为「Worker（UI 静态资源 + API）」，访客/管理员直连该 Worker，无 Pages 代理层。
 
 ---
 
@@ -239,19 +243,13 @@ Cron 建议配置为每分钟触发一次（`* * * * *`），但并不意味着�
 
 可选：记录本轮执行位置（colo/region）用于展示“当前探针位置”与排障（例如通过请求 `https://cloudflare.com/cdn-cgi/trace` 解析 `colo=`）。
 
-### 6.9 Free Plan CPU Profile（当前发布基线）
+### 6.9 Free Plan CPU Profile（本轮重构，Dev 已验证）
 
-Issue #24 的最终发布基线针对 Cloudflare Free Plan `10ms CPU` 预算做了专项优化：
+默认 `free` 配置下，普通 Worker 负责入口与边缘缓存，单站点 `SiteCoordinator` 执行动态 API、调度与发布。D1 仍为 canonical storage，独立事件保留 D1 每事件查询上限，默认探测批次 5、发布页 10。完整样本与原有功能不变，详见 [Performance-Refactor.md](Performance-Refactor.md) 的服务选择理由、额度、测试和剩余限制。
 
-- scheduled wrapper 只做轻量编排；实际探测拆为 `POST /api/v1/internal/scheduled/check-batch` 子 invocation。
-- check-batch 在已持有 scheduler lease 且 chunk 唯一时使用 trusted scheduler lease 模式，避免重复 D1 batch/monitor lock 长尾。
-- monitor runtime updates 先收集为 compact updates，再由单个 bulk writer 写入 runtime update fragments。
-- public homepage/status 继续走 D1 静态预计算快照；不以 live compute 作为公共 API 主路径。
-- homepage/status 快照使用 D1 fragments 分片 seed、raw JSON assemble、continuation publish。
-- `homepage:artifact` 的 monitor preload card HTML 在 fragment seed 阶段预渲染，artifact publish 只拼接预渲染 fragments。
-- 正常 scheduled summary logs 默认关闭；warnings/errors 保留。
+`UPTIMER_RUNTIME_PROFILE=paid` 使用 Worker + D1，移除协调对象绑定并显式设置 30s CPU；同一 Worker 的 6 个独立 Cron 事件通过 D1 逐监控租约分摊到期批次，避免共享 service-binding 连接额度造成慢目标阻塞。Free 仍使用一个 Cron。两种模式的业务语义保持一致；配置、容量及安全切换见 [Runtime-Profiles.md](Runtime-Profiles.md)。
 
-发布验证证据见 `Develop/Worker-CPU-10ms-Release-Readiness.md`。被拒绝的 `UPTIMER_PUBLIC_SHARDED_HOMEPAGE_RUNTIME_SEED` 不属于发布基线。
+Issue #24 是历史发布基线；历史证据见 `Worker-CPU-10ms-Release-Readiness.md`，不能替代本轮验收。Main/Production 尚未部署本轮改动。
 
 ---
 
@@ -498,7 +496,7 @@ Uptime / SLA（按时间窗口计算可用性）：
 Public:
 
 - `GET /api/v1/public/homepage`：公共首页 JSON；优先读取 `public_snapshots.homepage` / fragments 发布结果。
-- `GET /api/v1/public/homepage-artifact`：Pages HTML preload artifact；返回 `preload_html` + `snapshot`。
+- `GET /api/v1/public/homepage-artifact`：HTML preload artifact；返回 `preload_html` + `snapshot`。
 - `GET /api/v1/public/status`：返回全局状态、组件列表、未解决事件摘要、维护窗口、最近心跳与延迟（状态页首屏）。
 - `GET /api/v1/public/monitors/:id/latency?range=24h`：延迟序列（对外可限制粒度）。
 - `GET /api/v1/public/monitors/:id/uptime?range=24h|7d|30d`：SLA/可用性统计（含 downtime 秒数与 Unknown 比例）。
@@ -717,37 +715,52 @@ D1 存储形态：
 
 ### 13.2 部署 (CI/CD)
 
-建议 GitHub Actions：
+建议 GitHub Actions（`UPTIMER_DEPLOY_MODE` 控制，默认 `pages`）：
 
-- 前端：build -> deploy to Cloudflare Pages
-- 后端：`wrangler deploy`
 - 数据库：`wrangler d1 migrations apply <db> --remote`
+- 后端（`pages` 模式）：`wrangler deploy`（基础配置不包含 `[assets]`，生产 Worker 仅提供 API）
+- 后端（`single_worker` 模式）：CI 动态向 `wrangler.ci.toml` 注入 `[assets]`，SPA 静态资源与 Worker 一并部署
+- 前端（默认 `pages`）：build -> deploy to Cloudflare Pages（`_worker.js` 代理 `/api/*`）
+- 前端（可选 `single_worker`）：由 Worker `[assets]` 承载，无需单独 Pages 项目
 
 ### 13.3 wrangler 配置要点（示例）
 
 ```toml
 name = "uptimer"
-main = "src/index.ts"
+main = "src/worker-entry.ts"
 compatibility_date = "2026-01-28"
 minify = true
+upload_source_maps = true
+
+[observability]
+enabled = true
+
+  [observability.logs]
+  invocation_logs = true
+  head_sampling_rate = 1
 
 [triggers]
-crons = ["* * * * *", "0 0 * * *", "30 0 * * *"]
+crons = ["* * * * *"]
 
 [[d1_databases]]
 binding = "DB"
 database_name = "uptimer"
+# Replace with your real D1 database_id for remote/preview usage.
 database_id = "<uuid>"
 
+# Keep this table even if empty so `wrangler dev` loads secrets/vars from `.dev.vars`.
 [vars]
 ADMIN_RATE_LIMIT_MAX = "60"
 ADMIN_RATE_LIMIT_WINDOW_SEC = "60"
 UPTIMER_SCHEDULED_STATUS_REFRESH = "1"
 UPTIMER_TRUST_SCHEDULED_RUNTIME_UPDATES = "1"
-UPTIMER_INTERNAL_SCHEDULED_BATCH_SIZE = "2"
-# Free Plan CPU profile: see Develop/Worker-CPU-10ms-Release-Readiness.md
-UPTIMER_PUBLIC_MONITOR_UPDATE_FRAGMENT_WRITES = "1"
-UPTIMER_SCHEDULED_RUNTIME_FRAGMENT_REFRESH = "1"
+UPTIMER_INTERNAL_SCHEDULED_BATCH_SIZE = "5"
+
+# Bounded Free Plan profile: fresh pages read lossless check buckets directly.
+# Legacy runtime snapshot flags remain supported for older/custom profiles.
+# See Develop/Performance-Refactor.md for budgets and validation status.
+UPTIMER_PUBLIC_MONITOR_UPDATE_FRAGMENT_WRITES = "0"
+UPTIMER_SCHEDULED_RUNTIME_FRAGMENT_REFRESH = "0"
 UPTIMER_PUBLIC_SHARDED_FRAGMENT_SEED = "1"
 UPTIMER_SCHEDULED_SHARDED_FRAGMENT_SEED = "1"
 UPTIMER_PUBLIC_SHARDED_ASSEMBLER = "1"
@@ -758,12 +771,24 @@ UPTIMER_PUBLIC_HOMEPAGE_ARTIFACT_FRAGMENT_WRITES = "1"
 UPTIMER_SHARDED_ASSEMBLER_MODE = "json"
 UPTIMER_SCHEDULED_SHARDED_SKIP_HOMEPAGE_REFRESH = "1"
 UPTIMER_SCHEDULED_SHARDED_CONTINUATION = "1"
-UPTIMER_SHARDED_FRAGMENT_SEED_BATCH_SIZE = "4"
+UPTIMER_PUBLIC_COMBINED_SEED = "1"
+UPTIMER_SHARDED_FRAGMENT_SEED_BATCH_SIZE = "10"
 UPTIMER_SHARDED_RUNTIME_UPDATE_BATCH_SIZE = "5"
 UPTIMER_INTERNAL_SCHEDULED_CHECK_BATCH_TIMEOUT_MS = "75000"
-UPTIMER_INTERNAL_CHECK_BATCH_FRAGMENT_WRITE_SPLIT = "1"
+UPTIMER_INTERNAL_CHECK_BATCH_FRAGMENT_WRITE_SPLIT = "0"
 UPTIMER_INTERNAL_CHECK_BATCH_TRUST_SCHEDULER_LEASE = "1"
 UPTIMER_SCHEDULED_REFRESH_LOGS = "0"
+
+# One scheduling/publication unit per single-tenant site. D1 remains canonical.
+# Do not set limits.cpu_ms=10 here: it also lowers the DO's CPU allowance.
+# Workers Free supplies the ordinary Worker 10ms and the DO 30s defaults.
+[[durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "SiteCoordinator"
+
+[[migrations]]
+tag = "v1-site-coordinator"
+new_sqlite_classes = ["SiteCoordinator"]
 ```
 
 `UPTIMER_PUBLIC_SHARDED_HOMEPAGE_RUNTIME_SEED` 曾实测产生 continuation CPU outliers，不属于发布基线。
@@ -772,7 +797,7 @@ UPTIMER_SCHEDULED_REFRESH_LOGS = "0"
 
 ## 14. 可观测性 (Observability)
 
-- Scheduler 每轮输出结构化日志：轮次 id、处理 monitor 数、成功/失败、耗时、触发 colo。
+- Scheduler 正常轮次摘要默认关闭以节约 Logs 额度；按需启用结构化诊断，明确采样率。
 - 对关键异常（D1 写失败、通知失败、探测异常）输出 error logs。
 - v1 可接入 Workers Analytics Engine 做轻量指标（可选）。
 

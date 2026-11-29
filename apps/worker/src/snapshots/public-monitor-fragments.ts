@@ -1,9 +1,6 @@
 import { z } from 'zod';
 
-import {
-  parseMonitorRuntimeUpdate,
-  type MonitorRuntimeUpdate,
-} from '../public/monitor-runtime';
+import { parseMonitorRuntimeUpdate, type MonitorRuntimeUpdate } from '../public/monitor-runtime';
 import {
   homepageMonitorCardSchema,
   publicHomepageResponseSchema,
@@ -179,12 +176,16 @@ export function toHomepageEnvelopeFragment(
 export function buildStatusEnvelopeFragmentWrite(
   payload: PublicStatusResponse,
   updatedAt: number,
+  monitorIds?: number[],
 ): PublicSnapshotFragmentWrite {
   return buildMonitorFragmentWrite({
     snapshotKey: STATUS_ENVELOPE_FRAGMENT_KEY,
     fragmentKey: PUBLIC_SNAPSHOT_ENVELOPE_FRAGMENT_KEY,
     generatedAt: payload.generated_at,
-    bodyJson: JSON.stringify(toStatusEnvelopeFragment(payload)),
+    bodyJson: JSON.stringify({
+      ...toStatusEnvelopeFragment(payload),
+      ...(monitorIds ? { monitor_ids: monitorIds } : {}),
+    }),
     updatedAt,
   });
 }
@@ -192,12 +193,16 @@ export function buildStatusEnvelopeFragmentWrite(
 export function buildHomepageEnvelopeFragmentWrite(
   payload: PublicHomepageResponse,
   updatedAt: number,
+  monitorIds?: number[],
 ): PublicSnapshotFragmentWrite {
   return buildMonitorFragmentWrite({
     snapshotKey: HOMEPAGE_ENVELOPE_FRAGMENT_KEY,
     fragmentKey: PUBLIC_SNAPSHOT_ENVELOPE_FRAGMENT_KEY,
     generatedAt: payload.generated_at,
-    bodyJson: JSON.stringify(toHomepageEnvelopeFragment(payload)),
+    bodyJson: JSON.stringify({
+      ...toHomepageEnvelopeFragment(payload),
+      ...(monitorIds ? { monitor_ids: monitorIds } : {}),
+    }),
     updatedAt,
   });
 }
@@ -293,11 +298,7 @@ export function parseMonitorRuntimeUpdateFragmentRows(
     }
 
     const update = parseMonitorRuntimeUpdate(raw);
-    if (
-      !update ||
-      update.monitor_id !== monitorId ||
-      update.checked_at !== row.generated_at
-    ) {
+    if (!update || update.monitor_id !== monitorId || update.checked_at !== row.generated_at) {
       invalidCount += 1;
       continue;
     }
@@ -453,10 +454,12 @@ export function parseHomepageMonitorFragmentRows(
   const parsed = parseMonitorFragmentRows(rows, homepageMonitorCardSchema, opts);
   return {
     ...parsed,
-    data: parsed.data.map((monitor): HomepageMonitorFragment => ({
-      ...monitor,
-      display_url: normalizeDisplayUrl(monitor.display_url),
-    })),
+    data: parsed.data.map(
+      (monitor): HomepageMonitorFragment => ({
+        ...monitor,
+        display_url: normalizeDisplayUrl(monitor.display_url),
+      }),
+    ),
   };
 }
 
@@ -467,10 +470,12 @@ export function parseStatusMonitorFragmentRows(
   const parsed = parseMonitorFragmentRows(rows, statusMonitorFragmentSchema, opts);
   return {
     ...parsed,
-    data: parsed.data.map((monitor): StatusMonitorFragment => ({
-      ...monitor,
-      display_url: normalizeDisplayUrl(monitor.display_url),
-    })),
+    data: parsed.data.map(
+      (monitor): StatusMonitorFragment => ({
+        ...monitor,
+        display_url: normalizeDisplayUrl(monitor.display_url),
+      }),
+    ),
   };
 }
 
@@ -582,7 +587,9 @@ function assemblePublicSnapshotBodyJsonFromRawMonitorFragments<T extends { monit
   return `${envelopeJson.slice(0, -1)},"monitors":[${monitorJson.join(',')}]}`;
 }
 
-async function readSnapshotBodyJsonFromFragments<T extends { generated_at: number; monitor_ids: number[] }>(
+async function readSnapshotBodyJsonFromFragments<
+  T extends { generated_at: number; monitor_ids: number[] },
+>(
   db: D1Database,
   envelopeSnapshotKey: string,
   monitorSnapshotKey: string,
@@ -590,15 +597,13 @@ async function readSnapshotBodyJsonFromFragments<T extends { generated_at: numbe
     rows: readonly PublicSnapshotFragmentRow[],
   ) => PublicSnapshotEnvelopeReadResult<T> | null,
 ): Promise<PublicSnapshotBodyJsonFragmentReadResult | null> {
-  const [envelopeRows, monitorRows] = await Promise.all([
-    readPublicSnapshotFragments(db, envelopeSnapshotKey),
-    readPublicSnapshotFragments(db, monitorSnapshotKey),
-  ]);
-  const envelope = parseEnvelope(envelopeRows);
-  if (!envelope) {
-    return null;
-  }
-
+  const envelope = parseEnvelope(await readPublicSnapshotFragments(db, envelopeSnapshotKey));
+  if (!envelope) return null;
+  const monitorRows = await readPublicSnapshotFragments(
+    db,
+    monitorSnapshotKey,
+    envelope.generatedAt,
+  );
   const monitors = parseRawMonitorJsonFragmentRows(monitorRows, envelope.generatedAt);
   const bodyJson = assemblePublicSnapshotBodyJsonFromRawMonitorFragments(
     envelope.data,
