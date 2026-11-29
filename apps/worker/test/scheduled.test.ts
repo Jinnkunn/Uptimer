@@ -67,6 +67,7 @@ type CreateEnvOptions = {
   startedWindows?: unknown[];
   endedWindows?: unknown[];
   windowMonitorLinks?: unknown[];
+  schedulableMonitorPresent?: boolean | boolean[];
   onRun?: (normalizedSql: string, args: unknown[]) => void;
 };
 
@@ -78,8 +79,19 @@ function createEnv(options: CreateEnvOptions = {}): Env {
     startedWindows = [],
     endedWindows = [],
     windowMonitorLinks = [],
+    schedulableMonitorPresent = true,
     onRun,
   } = options;
+  const schedulableMonitorResults = Array.isArray(schedulableMonitorPresent)
+    ? [...schedulableMonitorPresent]
+    : null;
+  const schedulableMonitorFallback = Array.isArray(schedulableMonitorPresent)
+    ? (schedulableMonitorPresent.at(-1) ?? false)
+    : schedulableMonitorPresent;
+  const readSchedulableMonitorPresent = () =>
+    schedulableMonitorResults
+      ? (schedulableMonitorResults.shift() ?? schedulableMonitorFallback)
+      : schedulableMonitorFallback;
 
   const handlers: FakeD1QueryHandler[] = [
     {
@@ -90,6 +102,11 @@ function createEnv(options: CreateEnvOptions = {}): Env {
     {
       match: 'from notification_channels',
       all: () => channels,
+    },
+    {
+      match: (normalizedSql) =>
+        normalizedSql.includes('select 1 as present') && normalizedSql.includes('from monitors m'),
+      first: () => (readSchedulableMonitorPresent() ? { present: 1 } : null),
     },
     {
       match: 'from monitors m',
@@ -290,6 +307,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -313,7 +331,7 @@ describe('scheduler/scheduled regression', () => {
     await expect(listMonitorRowsByIds(env.DB, [0, -1])).resolves.toEqual([]);
   });
 
-  it('returns without background work when no monitors are due', async () => {
+  it('queues homepage refresh when monitors are runnable but none are due', async () => {
     const env = createEnv({ dueRows: [] });
     const waitUntil = vi.fn();
     const expectedNow = Math.floor(Date.now() / 1000);
@@ -321,7 +339,7 @@ describe('scheduler/scheduled regression', () => {
     await runScheduledTick(env, { waitUntil } as unknown as ExecutionContext);
 
     expect(acquireLease).toHaveBeenCalledWith(env.DB, 'scheduler:tick', expectedNow, 135);
-    expect(readSettings).toHaveBeenCalledTimes(1);
+    expect(readSettings).not.toHaveBeenCalled();
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
     expect(refreshPublicHomepageSnapshotIfNeeded).toHaveBeenCalledWith({
@@ -337,6 +355,112 @@ describe('scheduler/scheduled regression', () => {
       baseSnapshot: null,
       baseSnapshotBodyJson: null,
     });
+  });
+
+  it('skips monitor scheduling but keeps idle public refresh and maintenance notifications', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const env = createEnv({
+      dueRows: [],
+      schedulableMonitorPresent: false,
+      channels: [
+        {
+          id: 1,
+          name: 'webhook',
+          config_json: JSON.stringify({
+            url: 'https://hooks.example.com/uptimer',
+            method: 'POST',
+            payload_type: 'json',
+          }),
+          created_at: now - 3600,
+        },
+      ],
+      startedWindows: [
+        {
+          id: 1,
+          title: 'Deploy',
+          message: null,
+          starts_at: now - 60,
+          ends_at: now + 60,
+          created_at: now - 3600,
+        },
+      ],
+      windowMonitorLinks: [{ maintenance_window_id: 1, monitor_id: 301 }],
+    });
+    const waitUntil = vi.fn();
+
+    await runScheduledTick(env, { waitUntil } as unknown as ExecutionContext);
+
+    expect(acquireLease).not.toHaveBeenCalled();
+    expect(readSettings).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+    await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
+    expect(refreshPublicHomepageSnapshotIfNeeded).toHaveBeenCalledWith({
+      db: env.DB,
+      now,
+      compute: expect.any(Function),
+      seedDataSnapshot: true,
+    });
+    expect(computePublicHomepagePayload).not.toHaveBeenCalled();
+    expect(dispatchWebhookToChannels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'maintenance.started',
+        eventKey: `maintenance:1:started:${now - 60}`,
+        channels: [expect.objectContaining({ id: 1 })],
+      }),
+    );
+  });
+
+  it('keeps idle public refresh and maintenance notifications after a post-lease pause race', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const env = createEnv({
+      dueRows: [],
+      schedulableMonitorPresent: [true, false],
+      channels: [
+        {
+          id: 1,
+          name: 'webhook',
+          config_json: JSON.stringify({
+            url: 'https://hooks.example.com/uptimer',
+            method: 'POST',
+            payload_type: 'json',
+          }),
+          created_at: now - 3600,
+        },
+      ],
+      startedWindows: [
+        {
+          id: 1,
+          title: 'Deploy',
+          message: null,
+          starts_at: now - 60,
+          ends_at: now + 60,
+          created_at: now - 3600,
+        },
+      ],
+      windowMonitorLinks: [{ maintenance_window_id: 1, monitor_id: 301 }],
+    });
+    const waitUntil = vi.fn();
+
+    await runScheduledTick(env, { waitUntil } as unknown as ExecutionContext);
+
+    expect(acquireLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(readSettings).not.toHaveBeenCalled();
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+    await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
+    expect(refreshPublicHomepageSnapshotIfNeeded).toHaveBeenCalledWith({
+      db: env.DB,
+      now,
+      compute: expect.any(Function),
+      seedDataSnapshot: true,
+    });
+    expect(dispatchWebhookToChannels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventType: 'maintenance.started',
+        eventKey: `maintenance:1:started:${now - 60}`,
+        channels: [expect.objectContaining({ id: 1 })],
+      }),
+    );
   });
 
   it('self-invokes homepage refresh via service binding when SELF is configured', async () => {
@@ -516,6 +640,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -554,10 +679,10 @@ describe('scheduler/scheduled regression', () => {
         );
       }
       if (path === '/api/v1/internal/refresh/runtime-fragments') {
-        return new Response(
-          JSON.stringify({ ok: true, refreshed: true, update_count: 7 }),
-          { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
-        );
+        return new Response(JSON.stringify({ ok: true, refreshed: true, update_count: 7 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
       }
       if (path === '/api/v1/internal/refresh/homepage') {
         return new Response(JSON.stringify({ ok: true, refreshed: true }), {
@@ -581,7 +706,11 @@ describe('scheduler/scheduled regression', () => {
       (request) => new URL(request.url).pathname === '/api/v1/internal/scheduled/check-batch',
     );
     expect(checkBatchRequests).toHaveLength(2);
-    expect(checkBatchRequests.every((request) => request.headers.get('X-Uptimer-Runtime-Fragments-Only') === '1')).toBe(true);
+    expect(
+      checkBatchRequests.every(
+        (request) => request.headers.get('X-Uptimer-Runtime-Fragments-Only') === '1',
+      ),
+    ).toBe(true);
     expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
       '/api/v1/internal/scheduled/check-batch',
       '/api/v1/internal/scheduled/check-batch',
@@ -609,6 +738,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -665,10 +795,10 @@ describe('scheduler/scheduled regression', () => {
         });
       }
       if (path === '/api/v1/internal/refresh/runtime-fragments') {
-        return new Response(
-          JSON.stringify({ ok: true, refreshed: true, update_count: 7 }),
-          { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
-        );
+        return new Response(JSON.stringify({ ok: true, refreshed: true, update_count: 7 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
       }
       if (path === '/api/v1/internal/refresh/homepage') {
         return new Response(JSON.stringify({ ok: true, refreshed: true }), {
@@ -685,10 +815,29 @@ describe('scheduler/scheduled regression', () => {
     await Promise.all(waitUntil.mock.calls.map((call) => call[0] as Promise<unknown>));
 
     const requests = selfFetch.mock.calls.map((call) => call[0] as Request);
-    expect(requests.filter((request) => new URL(request.url).pathname === '/api/v1/internal/scheduled/check-batch')).toHaveLength(2);
-    expect(requests.filter((request) => new URL(request.url).pathname === '/api/v1/internal/write/runtime-update-fragments')).toHaveLength(1);
+    expect(
+      requests.filter(
+        (request) => new URL(request.url).pathname === '/api/v1/internal/scheduled/check-batch',
+      ),
+    ).toHaveLength(2);
+    expect(
+      requests.filter(
+        (request) =>
+          new URL(request.url).pathname === '/api/v1/internal/write/runtime-update-fragments',
+      ),
+    ).toHaveLength(1);
     expect(writerBodies).toEqual([
-      { runtime_updates: [[1, 60, 1_760_000_001, checkedAt, 'up', 'up', 21], [2, 60, 1_760_000_002, checkedAt, 'up', 'up', 21], [3, 60, 1_760_000_003, checkedAt, 'up', 'up', 21], [4, 60, 1_760_000_004, checkedAt, 'up', 'up', 21], [5, 60, 1_760_000_005, checkedAt, 'up', 'up', 21], [6, 60, 1_760_000_006, checkedAt, 'up', 'up', 21], [7, 60, 1_760_000_007, checkedAt, 'up', 'up', 21]] },
+      {
+        runtime_updates: [
+          [1, 60, 1_760_000_001, checkedAt, 'up', 'up', 21],
+          [2, 60, 1_760_000_002, checkedAt, 'up', 'up', 21],
+          [3, 60, 1_760_000_003, checkedAt, 'up', 'up', 21],
+          [4, 60, 1_760_000_004, checkedAt, 'up', 'up', 21],
+          [5, 60, 1_760_000_005, checkedAt, 'up', 'up', 21],
+          [6, 60, 1_760_000_006, checkedAt, 'up', 'up', 21],
+          [7, 60, 1_760_000_007, checkedAt, 'up', 'up', 21],
+        ],
+      },
     ]);
     expect(refreshPublicMonitorRuntimeSnapshot).not.toHaveBeenCalled();
   });
@@ -718,7 +867,9 @@ describe('scheduler/scheduled regression', () => {
       preferCachedBaseSnapshot: true,
     });
     expect(logSpy).toHaveBeenCalledWith(
-      expect.stringContaining('scheduled: homepage_refresh_direct route=internal/homepage-refresh mode=scheduled direct=1 ok=1 refreshed=1'),
+      expect.stringContaining(
+        'scheduled: homepage_refresh_direct route=internal/homepage-refresh mode=scheduled direct=1 ok=1 refreshed=1',
+      ),
     );
     logSpy.mockRestore();
   });
@@ -738,6 +889,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -807,12 +959,8 @@ describe('scheduler/scheduled regression', () => {
     expect(req.headers.get('X-Uptimer-Trace-Mode')).toBe('scheduled');
     expect(req.headers.get('X-Uptimer-Trace-Token')).toBe('trace-token');
     expect(req.headers.get('X-Uptimer-Trace-Id')).toBeTruthy();
-    expect(log).toHaveBeenCalledWith(
-      expect.stringContaining('scheduled: homepage_refresh_trace'),
-    );
-    expect(log).toHaveBeenCalledWith(
-      expect.stringContaining('response_trace_id=child-trace-id'),
-    );
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('scheduled: homepage_refresh_trace'));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('response_trace_id=child-trace-id'));
   });
 
   it('does not emit scheduler trace headers without a trace token', async () => {
@@ -857,6 +1005,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -889,7 +1038,9 @@ describe('scheduler/scheduled regression', () => {
     expect(req.headers.get('Content-Type')).toContain('application/json');
     expect(req.headers.get('X-Uptimer-Internal-Format')).toBe('compact-v1');
     await expect(req.json()).resolves.toMatchObject({
-      runtime_updates: [[1, 60, 1_760_000_000, Math.floor(Date.now() / 1000 / 60) * 60, 'up', 'up', 21]],
+      runtime_updates: [
+        [1, 60, 1_760_000_000, Math.floor(Date.now() / 1000 / 60) * 60, 'up', 'up', 21],
+      ],
     });
   });
 
@@ -907,6 +1058,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -1064,6 +1216,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -1131,6 +1284,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -1213,6 +1367,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -1331,6 +1486,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1425,6 +1581,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1531,6 +1688,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1589,6 +1747,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1658,6 +1817,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1715,6 +1875,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1766,6 +1927,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1789,6 +1951,7 @@ describe('scheduler/scheduled regression', () => {
           http_headers_json: null,
           http_body: null,
           expected_status_json: null,
+          forbidden_status_json: null,
           response_keyword: null,
           response_keyword_mode: null,
           response_forbidden_keyword: null,
@@ -1855,6 +2018,7 @@ describe('scheduler/scheduled regression', () => {
       http_headers_json: null,
       http_body: null,
       expected_status_json: null,
+      forbidden_status_json: null,
       response_keyword: null,
       response_keyword_mode: null,
       response_forbidden_keyword: null,
@@ -1961,6 +2125,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -1990,7 +2155,9 @@ describe('scheduler/scheduled regression', () => {
       method: 'GET',
       headers: null,
       body: null,
+      followRedirects: true,
       expectedStatus: null,
+      forbiddenStatus: null,
       responseKeyword: null,
       responseKeywordMode: null,
       responseForbiddenKeyword: null,
@@ -2035,6 +2202,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: '^ready:\\\\d+$',
         response_keyword_mode: 'regex',
         response_forbidden_keyword: 'error',
@@ -2056,12 +2224,53 @@ describe('scheduler/scheduled regression', () => {
       method: 'GET',
       headers: null,
       body: null,
+      followRedirects: true,
       expectedStatus: null,
+      forbiddenStatus: null,
       responseKeyword: '^ready:\\\\d+$',
       responseKeywordMode: 'regex',
       responseForbiddenKeyword: 'error',
       responseForbiddenKeywordMode: 'contains',
     });
+  });
+
+  it('passes disabled redirect following through scheduled HTTP checks', async () => {
+    const dueRows = [
+      {
+        id: 103,
+        name: 'Redirect API',
+        type: 'http',
+        target: 'https://example.com/redirect',
+        interval_sec: 60,
+        timeout_ms: 5000,
+        http_method: 'GET',
+        http_headers_json: null,
+        http_body: null,
+        follow_redirects: 0,
+        expected_status_json: JSON.stringify([302]),
+        forbidden_status_json: null,
+        response_keyword: null,
+        response_keyword_mode: null,
+        response_forbidden_keyword: null,
+        response_forbidden_keyword_mode: null,
+        state_status: 'up',
+        state_last_error: null,
+        last_changed_at: 1700000000,
+        consecutive_failures: 0,
+        consecutive_successes: 2,
+      },
+    ];
+    const env = createEnv({ dueRows });
+
+    await runScheduledTick(env, { waitUntil: vi.fn() } as unknown as ExecutionContext);
+
+    expect(runHttpCheck).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'https://example.com/redirect',
+        followRedirects: false,
+        expectedStatus: [302],
+      }),
+    );
   });
 
   it('batches persistence for multiple due monitors', async () => {
@@ -2077,6 +2286,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2098,6 +2308,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2133,12 +2344,14 @@ describe('scheduler/scheduled regression', () => {
         name: 'Core API',
         type: 'http',
         target: 'https://api.example.com/health',
+        display_url: 'https://status.example.com/api',
         interval_sec: 60,
         timeout_ms: 5000,
         http_method: 'GET',
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2181,6 +2394,8 @@ describe('scheduler/scheduled regression', () => {
           monitor: expect.objectContaining({
             id: 201,
             name: 'Core API',
+            target: 'https://api.example.com/health',
+            display_url: 'https://status.example.com/api',
           }),
           state: expect.objectContaining({
             status: 'down',
@@ -2212,6 +2427,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2268,6 +2484,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2330,6 +2547,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2374,6 +2592,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,
@@ -2427,6 +2646,7 @@ describe('scheduler/scheduled regression', () => {
         http_headers_json: null,
         http_body: null,
         expected_status_json: null,
+        forbidden_status_json: null,
         response_keyword: null,
         response_keyword_mode: null,
         response_forbidden_keyword: null,

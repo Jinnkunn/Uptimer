@@ -2,8 +2,10 @@ import pLimit from 'p-limit';
 
 import {
   expectedStatusJsonSchema,
+  forbiddenStatusJsonSchema,
   httpHeadersJsonSchema,
   parseDbJsonNullable,
+  type StatusCodeRule,
 } from '@uptimer/db/json';
 import type { HttpResponseMatchMode, MonitorStatus } from '@uptimer/db/schema';
 
@@ -138,12 +140,7 @@ function isTruthyEnvFlag(value: unknown): boolean {
     return false;
   }
   const normalized = value.trim().toLowerCase();
-  return (
-    normalized === '1' ||
-    normalized === 'true' ||
-    normalized === 'yes' ||
-    normalized === 'on'
-  );
+  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
 }
 
 function shouldTraceScheduledRefresh(env: Env): boolean {
@@ -381,7 +378,7 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(text) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed as Record<string, unknown>
+      ? (parsed as Record<string, unknown>)
       : null;
   } catch {
     return null;
@@ -455,7 +452,9 @@ async function assembleShardedPublicSnapshotViaService(
   );
   const bodyText = await res.text().catch(() => '');
   if (!res.ok) {
-    throw new Error(`sharded public snapshot assemble failed: HTTP ${res.status} ${bodyText}`.trim());
+    throw new Error(
+      `sharded public snapshot assemble failed: HTTP ${res.status} ${bodyText}`.trim(),
+    );
   }
 
   const parsed = parseJsonObject(bodyText);
@@ -569,7 +568,9 @@ async function startShardedPublicSnapshotContinuationViaService(
   );
   const bodyText = await res.text().catch(() => '');
   if (!res.ok) {
-    throw new Error(`sharded public snapshot continuation failed: HTTP ${res.status} ${bodyText}`.trim());
+    throw new Error(
+      `sharded public snapshot continuation failed: HTTP ${res.status} ${bodyText}`.trim(),
+    );
   }
   if (shouldLogScheduledRefresh(env)) {
     const parsed = parseJsonObject(bodyText);
@@ -797,8 +798,10 @@ async function runScheduledCheckBatchViaService(
 type CachedMonitorHttpJson = {
   http_headers_json: string | null;
   expected_status_json: string | null;
+  forbidden_status_json: string | null;
   httpHeaders: Record<string, string> | null;
-  expectedStatus: number[] | null;
+  expectedStatus: StatusCodeRule[] | null;
+  forbiddenStatus: StatusCodeRule[] | null;
 };
 
 const cachedMonitorHttpJsonById = new Map<number, CachedMonitorHttpJson>();
@@ -810,13 +813,16 @@ export type DueMonitorRow = {
   name: string;
   type: string;
   target: string;
+  display_url: string | null;
   interval_sec: number;
   created_at: number;
   timeout_ms: number;
   http_method: string | null;
   http_headers_json: string | null;
   http_body: string | null;
+  follow_redirects: number | boolean | null;
   expected_status_json: string | null;
+  forbidden_status_json: string | null;
   response_keyword: string | null;
   response_keyword_mode: HttpResponseMatchMode | null;
   response_forbidden_keyword: string | null;
@@ -861,6 +867,7 @@ async function hasActiveWebhookChannels(db: D1Database): Promise<boolean> {
 }
 
 const listDueMonitorsStatementByDb = new WeakMap<D1Database, D1PreparedStatement>();
+const hasSchedulableMonitorsStatementByDb = new WeakMap<D1Database, D1PreparedStatement>();
 const persistStatementTemplatesByDb = new WeakMap<D1Database, PersistStatementTemplates>();
 const hasActiveWebhookChannelsStatementByDb = new WeakMap<D1Database, D1PreparedStatement>();
 const activeWebhookPresenceCacheByDb = new WeakMap<
@@ -882,13 +889,16 @@ const LIST_DUE_MONITORS_SQL = `
     m.name,
     m.type,
     m.target,
+    m.display_url,
     m.interval_sec,
     m.created_at,
     m.timeout_ms,
     m.http_method,
     m.http_headers_json,
     m.http_body,
+    m.follow_redirects,
     m.expected_status_json,
+    m.forbidden_status_json,
     m.response_keyword,
     m.response_keyword_mode,
     m.response_forbidden_keyword,
@@ -905,6 +915,15 @@ const LIST_DUE_MONITORS_SQL = `
     AND (s.status IS NULL OR s.status != 'paused')
     AND (s.last_checked_at IS NULL OR s.last_checked_at <= ?1 - m.interval_sec)
   ORDER BY m.id
+`;
+
+const HAS_SCHEDULABLE_MONITORS_SQL = `
+  SELECT 1 AS present
+  FROM monitors m
+  LEFT JOIN monitor_state s ON s.monitor_id = m.id
+  WHERE m.is_active = 1
+    AND (s.status IS NULL OR s.status != 'paused')
+  LIMIT 1
 `;
 
 const PERSIST_STATEMENTS_SQL = {
@@ -959,6 +978,11 @@ export type CompletedDueMonitor = {
   maintenanceSuppressed: boolean;
 };
 
+type InitializedNotifications = {
+  module: typeof import('./notifications') | null;
+  notify: NotifyContext | null;
+};
+
 function toHttpMethod(
   value: string | null,
 ): 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | null {
@@ -989,6 +1013,10 @@ function toMonitorStatus(value: string | null): MonitorStatus | null {
   }
 }
 
+function toBooleanDefaultTrue(value: boolean | number | null | undefined): boolean {
+  return value !== false && value !== 0;
+}
+
 async function listDueMonitors(db: D1Database, checkedAt: number): Promise<DueMonitorRow[]> {
   const cached = listDueMonitorsStatementByDb.get(db);
   const statement = cached ?? db.prepare(LIST_DUE_MONITORS_SQL);
@@ -999,6 +1027,17 @@ async function listDueMonitors(db: D1Database, checkedAt: number): Promise<DueMo
   const { results } = await statement.bind(checkedAt).all<DueMonitorRow>();
 
   return results ?? [];
+}
+
+async function hasSchedulableMonitors(db: D1Database): Promise<boolean> {
+  const cached = hasSchedulableMonitorsStatementByDb.get(db);
+  const statement = cached ?? db.prepare(HAS_SCHEDULABLE_MONITORS_SQL);
+  if (!cached) {
+    hasSchedulableMonitorsStatementByDb.set(db, statement);
+  }
+
+  const row = await statement.first<{ present: number }>();
+  return row !== null;
 }
 
 export async function listMonitorRowsByIds(
@@ -1019,13 +1058,16 @@ export async function listMonitorRowsByIds(
         m.name,
         m.type,
         m.target,
+        m.display_url,
         m.interval_sec,
         m.created_at,
         m.timeout_ms,
         m.http_method,
         m.http_headers_json,
         m.http_body,
+        m.follow_redirects,
         m.expected_status_json,
+        m.forbidden_status_json,
         m.response_keyword,
         m.response_keyword_mode,
         m.response_forbidden_keyword,
@@ -1522,7 +1564,8 @@ async function runDueMonitor(
         const cachedMatches =
           cached &&
           cached.http_headers_json === row.http_headers_json &&
-          cached.expected_status_json === row.expected_status_json;
+          cached.expected_status_json === row.expected_status_json &&
+          cached.forbidden_status_json === row.forbidden_status_json;
 
         const httpHeaders = cachedMatches
           ? cached.httpHeaders
@@ -1534,13 +1577,20 @@ async function runDueMonitor(
           : parseDbJsonNullable(expectedStatusJsonSchema, row.expected_status_json, {
               field: 'expected_status_json',
             });
+        const forbiddenStatus = cachedMatches
+          ? cached.forbiddenStatus
+          : parseDbJsonNullable(forbiddenStatusJsonSchema, row.forbidden_status_json, {
+              field: 'forbidden_status_json',
+            });
 
         if (!cachedMatches) {
           cachedMonitorHttpJsonById.set(row.id, {
             http_headers_json: row.http_headers_json,
             expected_status_json: row.expected_status_json,
+            forbidden_status_json: row.forbidden_status_json,
             httpHeaders,
             expectedStatus,
+            forbiddenStatus,
           });
         }
 
@@ -1551,7 +1601,9 @@ async function runDueMonitor(
           method: httpMethod,
           headers: httpHeaders,
           body: row.http_body,
+          followRedirects: toBooleanDefaultTrue(row.follow_redirects),
           expectedStatus,
+          forbiddenStatus,
           responseKeyword: row.response_keyword,
           responseKeywordMode: row.response_keyword_mode,
           responseForbiddenKeyword: row.response_forbidden_keyword,
@@ -1684,7 +1736,10 @@ export async function runPersistedMonitorBatch(opts: {
   if (completed.length > 0) {
     if (opts.beforePersist) {
       if (opts.trace) {
-        await opts.trace.timeAsync('batch_before_persist', async () => await opts.beforePersist?.());
+        await opts.trace.timeAsync(
+          'batch_before_persist',
+          async () => await opts.beforePersist?.(),
+        );
       } else {
         await opts.beforePersist();
       }
@@ -1772,11 +1827,12 @@ export async function runScheduledTick(env: Env, ctx: ExecutionContext): Promise
         );
       }
       return shouldUseScheduledShardedContinuation(env)
-        ? startShardedPublicSnapshotContinuationViaService(env, { refreshRuntimeFragments: false })
-            .catch((err) => {
-              console.warn('scheduled sharded public snapshot continuation failed', err);
-              return queueShardedPublicSnapshotWork();
-            })
+        ? startShardedPublicSnapshotContinuationViaService(env, {
+            refreshRuntimeFragments: false,
+          }).catch((err) => {
+            console.warn('scheduled sharded public snapshot continuation failed', err);
+            return queueShardedPublicSnapshotWork();
+          })
         : queueShardedPublicSnapshotWork();
     }
 
@@ -1803,10 +1859,7 @@ export async function runScheduledTick(env: Env, ctx: ExecutionContext): Promise
         });
     } else {
       refreshPromise = env.SELF
-        ? refreshHomepageSnapshotViaService(
-            env,
-            runtimeUpdates ? { runtimeUpdates } : undefined,
-          )
+        ? refreshHomepageSnapshotViaService(env, runtimeUpdates ? { runtimeUpdates } : undefined)
             .then(async (result) => {
               if (!runtimeUpdates?.length || result.refreshed !== false) {
                 return;
@@ -1829,6 +1882,33 @@ export async function runScheduledTick(env: Env, ctx: ExecutionContext): Promise
     return refreshPromise.then(queueShardedPublicSnapshotWork);
   };
 
+  const initializeNotifications = async (): Promise<InitializedNotifications> => {
+    const hasWebhookNotifications = await hasActiveWebhookChannels(env.DB);
+    if (!hasWebhookNotifications) {
+      return { module: null, notify: null };
+    }
+
+    const notificationsModule = await import('./notifications');
+    const notify = await notificationsModule.createNotifyContext(env, ctx);
+    if (notify) {
+      await notificationsModule.emitMaintenanceWindowNotifications(env, notify, now);
+    }
+    return { module: notificationsModule, notify };
+  };
+
+  const queueIdleWork = async (): Promise<void> => {
+    if (shouldLogScheduledRefresh(env)) {
+      console.log('scheduled: idle no runnable monitors');
+    }
+    await initializeNotifications();
+    ctx.waitUntil(queueHomepageRefresh());
+  };
+
+  if (!(await hasSchedulableMonitors(env.DB))) {
+    await queueIdleWork();
+    return;
+  }
+
   const acquired = await acquireLease(env.DB, LOCK_NAME, now, LOCK_LEASE_SECONDS);
   if (!acquired) {
     return;
@@ -1846,33 +1926,32 @@ export async function runScheduledTick(env: Env, ctx: ExecutionContext): Promise
   try {
     const useRuntimeFragmentPipeline = shouldUseScheduledRuntimeFragmentPipeline(env);
 
-    const [settings, due, hasWebhookNotifications] = await Promise.all([
+    const due = await listDueMonitors(env.DB, checkedAt);
+
+    if (due.length === 0) {
+      const hasRunnableMonitor = await hasSchedulableMonitors(env.DB);
+      if (!hasRunnableMonitor) {
+        await queueIdleWork();
+        return;
+      }
+      await initializeNotifications();
+      schedulerLease.assertHeld('queueing homepage refresh');
+      ctx.waitUntil(queueHomepageRefresh());
+      return;
+    }
+
+    const [settings, notifications] = await Promise.all([
       readSettings(env.DB),
-      listDueMonitors(env.DB, checkedAt),
-      hasActiveWebhookChannels(env.DB),
+      initializeNotifications(),
     ]);
     const setupDurMs = performance.now() - totalStart;
-
-    let notificationsModule: typeof import('./notifications') | null = null;
-    let notify: NotifyContext | null = null;
-    if (hasWebhookNotifications) {
-      notificationsModule = await import('./notifications');
-      notify = await notificationsModule.createNotifyContext(env, ctx);
-      if (notify) {
-        await notificationsModule.emitMaintenanceWindowNotifications(env, notify, now);
-      }
-    }
+    const notificationsModule = notifications.module;
+    const notify = notifications.notify;
 
     const stateMachineConfig = {
       failuresToDownFromUp: settings.state_failures_to_down_from_up,
       successesToUpFromDown: settings.state_successes_to_up_from_down,
     };
-
-    if (due.length === 0) {
-      schedulerLease.assertHeld('queueing homepage refresh');
-      ctx.waitUntil(queueHomepageRefresh());
-      return;
-    }
 
     // Maintenance suppression is monitor-scoped.
     const dueMonitorIds = due.map((m) => m.id);
@@ -1939,15 +2018,19 @@ export async function runScheduledTick(env: Env, ctx: ExecutionContext): Promise
             const ids = rows.map((row) => row.id);
             const suppressedIds = ids.filter((id) => suppressedMonitorIds.has(id));
             try {
-              return await runScheduledCheckBatchViaService(env, {
-                ids,
-                checkedAt,
-                suppressedMonitorIds: suppressedIds,
-                stateMachineConfig,
-                allowNotifications: Boolean(notify),
-                ...(activeRuntimeFragmentPipeline ? { runtimeFragmentsOnly: true } : {}),
-                ...(splitRuntimeFragmentWrites ? { splitRuntimeFragmentWrites: true } : {}),
-              }, schedulerLease.signal);
+              return await runScheduledCheckBatchViaService(
+                env,
+                {
+                  ids,
+                  checkedAt,
+                  suppressedMonitorIds: suppressedIds,
+                  stateMachineConfig,
+                  allowNotifications: Boolean(notify),
+                  ...(activeRuntimeFragmentPipeline ? { runtimeFragmentsOnly: true } : {}),
+                  ...(splitRuntimeFragmentWrites ? { splitRuntimeFragmentWrites: true } : {}),
+                },
+                schedulerLease.signal,
+              );
             } catch (err) {
               schedulerLease.assertHeld('dispatching inline fallback for service batch');
               const firstId = ids[0] ?? null;

@@ -64,6 +64,7 @@ function samplePayload(now = 1_728_000_000) {
         id: 1,
         name: 'API',
         type: 'http' as const,
+        display_url: null,
         group_name: null,
         status: 'up' as const,
         is_stale: false,
@@ -155,7 +156,7 @@ describe('snapshots/public-homepage', () => {
     expect(body.name).toBe('<API & edge>');
     expect(body.group_name).toBe('Core');
     expect(body.card_html).toContain('&lt;API &amp; edge&gt;');
-    expect(body.card_html).toContain('Availability (30d)');
+    expect(body.card_html).toContain('Availability (60d)');
     expect(body.card_html).toContain('<path d="M');
     expect(body.card_html).not.toContain('<rect ');
   });
