@@ -1,6 +1,7 @@
 import { Suspense, lazy } from 'react';
-import { createBrowserRouter } from 'react-router-dom';
+import { Link, createBrowserRouter, isRouteErrorResponse, useRouteError } from 'react-router-dom';
 
+import { Button } from '../components/ui';
 import { StatusPage } from '../pages/StatusPage';
 import {
   ADMIN_ANALYTICS_PATH,
@@ -8,6 +9,7 @@ import {
   ADMIN_LOGIN_PATH,
   ADMIN_PATH,
 } from './adminPaths';
+import { useI18n } from './I18nContext';
 import { ProtectedRoute } from './ProtectedRoute';
 
 const AdminDashboard = lazy(async () => {
@@ -44,10 +46,34 @@ function PageFallback() {
   return <div className="min-h-screen bg-slate-50 dark:bg-slate-900" />;
 }
 
+function PageError() {
+  const { t } = useI18n();
+  const error = useRouteError();
+  const missing = isRouteErrorResponse(error) && error.status === 404;
+  return (
+    <main className="min-h-screen bg-slate-50 p-6 dark:bg-slate-900 dark:text-slate-100">
+      <div className="mx-auto max-w-lg py-12">
+        <h1 role="alert" className="text-xl font-semibold">
+          {t(missing ? 'common.page_not_found' : 'common.page_load_error')}
+        </h1>
+        <div className="mt-4 flex items-center gap-4">
+          {!missing && (
+            <Button onClick={() => window.location.reload()}>{t('common.reload_page')}</Button>
+          )}
+          <Link to="/" className="text-sm underline">
+            {t('history.back_aria')}
+          </Link>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export const router = createBrowserRouter([
-  { path: '/', element: <StatusPage /> },
+  { path: '/', element: <StatusPage />, errorElement: <PageError /> },
   {
     path: '/history/incidents',
+    errorElement: <PageError />,
     element: (
       <Suspense fallback={<PageFallback />}>
         <IncidentHistoryPage />
@@ -56,6 +82,7 @@ export const router = createBrowserRouter([
   },
   {
     path: '/history/maintenance',
+    errorElement: <PageError />,
     element: (
       <Suspense fallback={<PageFallback />}>
         <MaintenanceHistoryPage />
@@ -64,6 +91,7 @@ export const router = createBrowserRouter([
   },
   {
     path: ADMIN_PATH,
+    errorElement: <PageError />,
     element: (
       <ProtectedRoute>
         <Suspense fallback={<PageFallback />}>
@@ -74,6 +102,7 @@ export const router = createBrowserRouter([
   },
   {
     path: ADMIN_ANALYTICS_PATH,
+    errorElement: <PageError />,
     element: (
       <ProtectedRoute>
         <Suspense fallback={<PageFallback />}>
@@ -84,6 +113,7 @@ export const router = createBrowserRouter([
   },
   {
     path: ADMIN_LOGIN_PATH,
+    errorElement: <PageError />,
     element: (
       <Suspense fallback={<PageFallback />}>
         <AdminLogin />
@@ -92,6 +122,7 @@ export const router = createBrowserRouter([
   },
   {
     path: ADMIN_CALLBACK_PATH,
+    errorElement: <PageError />,
     element: (
       <Suspense fallback={<PageFallback />}>
         <AdminCallback />

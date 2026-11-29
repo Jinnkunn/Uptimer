@@ -4,6 +4,8 @@ export type MonitorStatus = 'up' | 'down' | 'maintenance' | 'paused' | 'unknown'
 export type CheckStatus = 'up' | 'down' | 'maintenance' | 'unknown';
 export type MonitorType = 'http' | 'tcp';
 export type HttpResponseMatchMode = 'contains' | 'regex';
+/** Exact code or inclusive range (100-599). Matches worker/DB status rule JSON. */
+export type StatusCodeRule = number | { from: number; to: number };
 export type SupportedLocale = 'en' | 'zh-CN' | 'zh-TW' | 'ja' | 'es';
 export type LocaleSetting = 'auto' | SupportedLocale;
 export type HomepageBootstrapMode = 'full' | 'partial';
@@ -106,6 +108,7 @@ export interface PublicMonitor {
   id: number;
   name: string;
   type: MonitorType;
+  display_url: string | null;
   group_name: string | null;
   group_sort_order: number;
   sort_order: number;
@@ -133,9 +136,15 @@ export interface StatusResponse {
     source: 'incident' | 'maintenance' | 'monitors';
     status: 'operational' | 'partial_outage' | 'major_outage' | 'maintenance' | 'unknown';
     title: string;
-    incident?: { id: number; title: string; status: IncidentStatus; impact: IncidentImpact } | null;
-    maintenance_window?: { id: number; title: string; starts_at: number; ends_at: number } | null;
-    down_ratio?: number;
+    incident?:
+      | { id: number; title: string; status: IncidentStatus; impact: IncidentImpact }
+      | null
+      | undefined;
+    maintenance_window?:
+      | { id: number; title: string; starts_at: number; ends_at: number }
+      | null
+      | undefined;
+    down_ratio?: number | null | undefined;
   };
   summary: {
     up: number;
@@ -175,6 +184,7 @@ export interface HomepageMonitorCard {
   id: number;
   name: string;
   type: MonitorType;
+  display_url: string | null;
   group_name: string | null;
   status: MonitorStatus;
   is_stale: boolean;
@@ -343,6 +353,7 @@ export interface AdminMonitor {
   name: string;
   type: MonitorType;
   target: string;
+  display_url: string | null;
   group_name: string | null;
   group_sort_order: number;
   sort_order: number;
@@ -352,7 +363,9 @@ export interface AdminMonitor {
   http_method: string | null;
   http_headers_json: Record<string, string> | null;
   http_body: string | null;
-  expected_status_json: number[] | null;
+  follow_redirects: boolean;
+  expected_status_json: StatusCodeRule[] | null;
+  forbidden_status_json: StatusCodeRule[] | null;
   response_keyword: string | null;
   response_keyword_mode: HttpResponseMatchMode | null;
   response_forbidden_keyword: string | null;
@@ -372,6 +385,7 @@ export interface CreateMonitorInput {
   name: string;
   type: MonitorType;
   target: string;
+  display_url?: string | null;
   group_name?: string;
   group_sort_order?: number;
   sort_order?: number;
@@ -381,7 +395,9 @@ export interface CreateMonitorInput {
   http_method?: string;
   http_headers_json?: Record<string, string>;
   http_body?: string;
-  expected_status_json?: number[];
+  follow_redirects?: boolean;
+  expected_status_json?: StatusCodeRule[];
+  forbidden_status_json?: StatusCodeRule[];
   response_keyword?: string;
   response_keyword_mode?: HttpResponseMatchMode;
   response_forbidden_keyword?: string;
@@ -392,6 +408,7 @@ export interface CreateMonitorInput {
 export interface PatchMonitorInput {
   name?: string;
   target?: string;
+  display_url?: string | null;
   group_name?: string | null;
   group_sort_order?: number;
   sort_order?: number;
@@ -401,7 +418,9 @@ export interface PatchMonitorInput {
   http_method?: string;
   http_headers_json?: Record<string, string> | null;
   http_body?: string | null;
-  expected_status_json?: number[] | null;
+  follow_redirects?: boolean;
+  expected_status_json?: StatusCodeRule[] | null;
+  forbidden_status_json?: StatusCodeRule[] | null;
   response_keyword?: string | null;
   response_keyword_mode?: HttpResponseMatchMode | null;
   response_forbidden_keyword?: string | null;

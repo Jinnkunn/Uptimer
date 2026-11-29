@@ -1,3 +1,4 @@
+import { readPublicHistoryRows, type PublicHistoryRow } from './history-cache';
 import { z } from 'zod';
 
 import {
@@ -52,7 +53,7 @@ import {
 } from './visibility';
 
 const PREVIEW_BATCH_LIMIT = 50;
-const UPTIME_DAYS = 30;
+const UPTIME_DAYS = 60;
 const HEARTBEAT_POINTS = 60;
 const HOMEPAGE_FAST_PATCH_BASE_MAX_AGE_SECONDS = 75;
 const HOMEPAGE_FAST_PATCH_UPDATE_GRACE_SECONDS = 15;
@@ -77,6 +78,7 @@ type HomepageMonitorRow = {
   id: number;
   name: string;
   type: string;
+  display_url: string | null;
   group_name: string | null;
   interval_sec: number;
   created_at: number;
@@ -113,7 +115,10 @@ type HomepageScheduledFastGuardState = {
 };
 
 type HomepageMonitorDataOptions = {
+  useHistoricalCache?: boolean;
   cardLimit?: number;
+  cardOffset?: number;
+  onMonitorIds?: (ids: number[]) => void;
   uptimeRatingLevel?: 1 | 2 | 3 | 4 | 5;
   maintenanceMonitorIdsPromise?: Promise<ReadonlySet<number>>;
   baseSnapshot?: PublicHomepageResponse | null;
@@ -180,10 +185,7 @@ async function withTraceAsync<T>(
   return trace ? trace.timeAsync(name, fn) : await fn();
 }
 
-function safeParseJsonArray<T>(
-  text: string | null,
-  schema: z.ZodType<T[]>,
-): T[] {
+function safeParseJsonArray<T>(text: string | null, schema: z.ZodType<T[]>): T[] {
   if (!text) return [];
   try {
     const parsed = JSON.parse(text) as unknown;
@@ -484,6 +486,7 @@ function toHomepageMonitorCard(
     id: row.id,
     name: row.name,
     type: toHomepageMonitorType(row.type),
+    display_url: row.display_url ?? null,
     group_name: row.group_name?.trim() ? row.group_name.trim() : null,
     status: presentation.status,
     is_stale: presentation.is_stale,
@@ -629,10 +632,7 @@ function canTrustBaseSnapshotMonitorMetadata(opts: {
   if (
     baseSnapshot.monitor_count_total !== baseSnapshot.monitors.length ||
     runtimeSnapshot.generated_at < baseSnapshot.generated_at ||
-    !snapshotHasMonitorIds(
-      runtimeSnapshot,
-      getHomepageSnapshotMonitorIds(baseSnapshot),
-    )
+    !snapshotHasMonitorIds(runtimeSnapshot, getHomepageSnapshotMonitorIds(baseSnapshot))
   ) {
     return false;
   }
@@ -684,6 +684,7 @@ function buildHomepageMonitorRowsFromBaseSnapshot(
         id: monitor.id,
         name: monitor.name,
         type: monitor.type,
+        display_url: monitor.display_url ?? null,
         group_name: monitor.group_name,
         interval_sec: runtimeEntry.interval_sec,
         created_at: runtimeEntry.created_at,
@@ -716,6 +717,7 @@ async function listHomepageMonitorRows(
         m.id,
         m.name,
         m.type,
+        m.display_url,
         m.group_name,
         m.interval_sec,
         m.created_at,
@@ -765,11 +767,10 @@ async function readHomepageMonitorMetadataStamp(
         AND ${monitorVisibilityPredicate(includeHiddenMonitors, 'm')}
     `,
       ),
-  )
-    .first<{
-      monitor_count_total: number | null;
-      max_updated_at: number | null;
-    }>();
+  ).first<{
+    monitor_count_total: number | null;
+    max_updated_at: number | null;
+  }>();
 
   return {
     monitorCountTotal: row?.monitor_count_total ?? 0,
@@ -901,6 +902,7 @@ async function buildHomepageMonitorCardsFromRows(
   baseSnapshot: PublicHomepageResponse | null | undefined,
   runtimeSnapshot: PublicMonitorRuntimeSnapshot | null | undefined,
   trace?: Trace,
+  useHistoricalCache = false,
 ): Promise<HomepageMonitorCard[]> {
   if (rows.length === 0) {
     return [];
@@ -919,7 +921,7 @@ async function buildHomepageMonitorCardsFromRows(
   const placeholders = buildNumberedPlaceholders(selectedIds.length);
   const todayStartAt = utcDayStart(now);
   // Always compute a partial "today" bucket whenever we're inside the current UTC day.
-  // This avoids missing uptime strips / 30d uptime immediately after a fresh deployment.
+  // This avoids missing uptime strips / 60d uptime immediately after a fresh deployment.
   const needsToday = rangeEnd > rangeEndFullDays;
   const monitors = rows.map((row) => toHomepageMonitorCard(row, now, maintenanceMonitorIds));
   const baseMonitorsById = baseSnapshot ? getHomepageSnapshotMonitorById(baseSnapshot) : null;
@@ -954,19 +956,42 @@ async function buildHomepageMonitorCardsFromRows(
         })),
       )
     : withTraceAsync(trace, 'homepage_cards_heartbeat_query', async () => {
-        const statement = db.prepare(
-          `
+        const select = `
       SELECT checked_at, latency_ms, status
       FROM check_results
       WHERE monitor_id = ?1
-      ORDER BY checked_at DESC, id DESC
-      LIMIT ?2
-    `,
+        AND storage_shard = CAST((?1 - 1) / 4 AS INTEGER)`;
+        const order = ' ORDER BY checked_at DESC, id DESC LIMIT ?2';
+        const statement = db.prepare(
+          select + ' AND bucket_start_at >= ?3 - 3599 AND checked_at >= ?3' + order,
         );
         const results = await db.batch<HomepageHeartbeatRow>(
-          rows.map((monitor) => statement.bind(monitor.id, HEARTBEAT_POINTS)),
+          rows.map((monitor) =>
+            statement.bind(
+              monitor.id,
+              HEARTBEAT_POINTS,
+              Math.max(
+                0,
+                (monitor.last_checked_at ?? 0) - monitor.interval_sec * HEARTBEAT_POINTS * 2,
+              ),
+            ),
+          ),
         );
-
+        // Gaps, an interval change or a long pause must not remove older bars.
+        // The ordinary path reads a small time window; only incomplete windows
+        // use the lossless all-history query.
+        const incomplete = rows.flatMap((monitor, index) =>
+          (results[index]?.results?.length ?? 0) < HEARTBEAT_POINTS ? [{ monitor, index }] : [],
+        );
+        if (incomplete.length) {
+          const fallback = db.prepare(select + order);
+          const older = await db.batch<HomepageHeartbeatRow>(
+            incomplete.map(({ monitor }) => fallback.bind(monitor.id, HEARTBEAT_POINTS)),
+          );
+          incomplete.forEach(({ index }, offset) => {
+            results[index] = older[offset]!;
+          });
+        }
         return rows.map((monitor, index) => ({
           monitorId: monitor.id,
           rows: results[index]?.results ?? [],
@@ -975,15 +1000,22 @@ async function buildHomepageMonitorCardsFromRows(
 
   const canReuseHistoricalRollups =
     baseMonitorsById !== null && selectedIds.every((id) => baseMonitorsById.has(id));
+  let cachedHistoricalRows: PublicHistoryRow[] | null = null;
   const rollupRowsPromise = canReuseHistoricalRollups
     ? Promise.resolve<HomepageUptimeDayStripAggRawRow[]>([])
-    : withTraceAsync(
-        trace,
-        'homepage_cards_rollup_query',
-        async () =>
-          await db
-            .prepare(
-              `
+    : withTraceAsync(trace, 'homepage_cards_rollup_query', async () => {
+        if (useHistoricalCache) {
+          cachedHistoricalRows = await readPublicHistoryRows(
+            db,
+            selectedIds,
+            rangeStart,
+            rangeEndFullDays,
+          );
+          return [];
+        }
+        return await db
+          .prepare(
+            `
         SELECT
           monitor_id,
           json_group_array(day_start_at) AS day_start_at_json,
@@ -1008,11 +1040,11 @@ async function buildHomepageMonitorCardsFromRows(
         GROUP BY monitor_id
         ORDER BY monitor_id
       `,
-            )
-            .bind(...selectedIds, rangeStart, rangeEndFullDays)
-            .raw<HomepageUptimeDayStripAggRawRow>()
-            .then((resultRows) => resultRows ?? []),
-      );
+          )
+          .bind(...selectedIds, rangeStart, rangeEndFullDays)
+          .raw<HomepageUptimeDayStripAggRawRow>()
+          .then((resultRows) => resultRows ?? []);
+      });
 
   const todayByMonitorIdPromise: Promise<Map<number, UptimeWindowTotals>> = !needsToday
     ? Promise.resolve(new Map<number, UptimeWindowTotals>())
@@ -1092,6 +1124,23 @@ async function buildHomepageMonitorCardsFromRows(
       return;
     }
 
+    if (cachedHistoricalRows) {
+      for (const row of cachedHistoricalRows) {
+        const index = monitorIndexById.get(row.monitor_id);
+        if (index === undefined) continue;
+        const monitor = monitors[index]!,
+          totals = totalsByMonitor[index]!;
+        monitor.uptime_day_strip.day_start_at.push(row.day_start_at);
+        monitor.uptime_day_strip.downtime_sec.push(row.downtime_sec);
+        monitor.uptime_day_strip.unknown_sec.push(row.unknown_sec);
+        monitor.uptime_day_strip.uptime_pct_milli.push(
+          row.total_sec ? Math.round((row.uptime_sec * 100000) / row.total_sec) : null,
+        );
+        totals.totalSec += row.total_sec;
+        totals.uptimeSec += row.uptime_sec;
+      }
+      return;
+    }
     for (const row of rollupRows) {
       const index = monitorIndexById.get(row[0]);
       if (index === undefined) continue;
@@ -1222,8 +1271,14 @@ async function buildHomepageMonitorData(
     ? (monitorMetadataStamp?.monitorCountTotal ?? rawMonitors.length)
     : rawMonitors.length;
   const ids = rawMonitors.map((monitor) => monitor.id);
+  opts.onMonitorIds?.(ids);
   const selectedRows =
-    opts.cardLimit === undefined ? rawMonitors : rawMonitors.slice(0, Math.max(0, opts.cardLimit));
+    opts.cardLimit === undefined
+      ? rawMonitors
+      : rawMonitors.slice(
+          opts.cardOffset ?? 0,
+          (opts.cardOffset ?? 0) + Math.max(0, opts.cardLimit),
+        );
 
   const maintenanceMonitorIdsPromise =
     opts.maintenanceMonitorIdsPromise === undefined
@@ -1289,6 +1344,7 @@ async function buildHomepageMonitorData(
         opts.baseSnapshot,
         runtimeSnapshot,
         trace,
+        opts.useHistoricalCache ?? false,
       ),
   );
 
@@ -1513,6 +1569,7 @@ export function homepageFromStatusPayload(
       id: monitor.id,
       name: monitor.name,
       type: monitor.type,
+      display_url: monitor.display_url ?? null,
       group_name: monitor.group_name,
       status: monitor.status,
       is_stale: monitor.is_stale,
@@ -1768,7 +1825,10 @@ function tryPatchPublicHomepagePayloadFromRuntimeSnapshot(opts: {
     let nextMonitor: HomepageMonitorCard;
     let todayTotals: UptimeWindowTotals | null = null;
     if (update) {
-      if (baseMonitor.last_checked_at !== null && update.checked_at <= baseMonitor.last_checked_at) {
+      if (
+        baseMonitor.last_checked_at !== null &&
+        update.checked_at <= baseMonitor.last_checked_at
+      ) {
         opts.trace?.setLabel('runtime_snapshot_patch_skip', 'stale_update');
         return null;
       }
@@ -1887,9 +1947,7 @@ function tryPatchPublicHomepagePayloadFromRuntimeSnapshot(opts: {
             ? heartbeats.map((heartbeat) => heartbeat.latency_ms)
             : baseMonitor.heartbeat_strip.latency_ms,
           status_codes: heartbeats
-            ? heartbeats
-                .map((heartbeat) => toHeartbeatStatusCode(heartbeat.status))
-                .join('')
+            ? heartbeats.map((heartbeat) => toHeartbeatStatusCode(heartbeat.status)).join('')
             : baseMonitor.heartbeat_strip.status_codes,
         },
         uptime_30d: null,
@@ -2252,21 +2310,24 @@ async function readHomepageScheduledFastGuardState(
     `,
       ),
   );
-  const row = await withTraceAsync(trace, 'homepage_refresh_fast_guard_query', async () =>
-    await statement.bind(now).first<{
-      site_title_value: string | null;
-      site_description_value: string | null;
-      site_locale_value: string | null;
-      site_timezone_value: string | null;
-      uptime_rating_level_value: string | null;
-      monitor_count_total: number | null;
-      max_updated_at: number | null;
-      has_active_incidents: number | null;
-      has_resolved_incident_preview: number | null;
-      has_active_maintenance: number | null;
-      has_upcoming_maintenance: number | null;
-      has_maintenance_history_preview: number | null;
-    }>(),
+  const row = await withTraceAsync(
+    trace,
+    'homepage_refresh_fast_guard_query',
+    async () =>
+      await statement.bind(now).first<{
+        site_title_value: string | null;
+        site_description_value: string | null;
+        site_locale_value: string | null;
+        site_timezone_value: string | null;
+        uptime_rating_level_value: string | null;
+        monitor_count_total: number | null;
+        max_updated_at: number | null;
+        has_active_incidents: number | null;
+        has_resolved_incident_preview: number | null;
+        has_active_maintenance: number | null;
+        has_upcoming_maintenance: number | null;
+        has_maintenance_history_preview: number | null;
+      }>(),
   );
 
   return withTraceSync(trace, 'homepage_refresh_fast_guard_normalize', () => ({
@@ -2496,6 +2557,8 @@ export async function computePublicHomepagePayload(
     runtimeSnapshot?: PublicMonitorRuntimeSnapshot | null;
     monitorMetadataStamp?: HomepageMonitorMetadataStamp | null;
     trustBaseSnapshotMonitorMetadata?: boolean;
+    monitorSlice?: { offset: number; limit: number };
+    onMonitorIds?: (ids: number[]) => void;
   } = {},
 ): Promise<PublicHomepageResponse> {
   const trace = opts.trace;
@@ -2523,6 +2586,14 @@ export async function computePublicHomepagePayload(
           await settingsPromise.then((resolvedSettings) =>
             buildHomepageMonitorData(db, now, includeHiddenMonitors, {
               uptimeRatingLevel: resolvedSettings.uptime_rating_level,
+              ...(opts.monitorSlice
+                ? {
+                    cardOffset: opts.monitorSlice.offset,
+                    cardLimit: opts.monitorSlice.limit,
+                    useHistoricalCache: true,
+                  }
+                : {}),
+              ...(opts.onMonitorIds ? { onMonitorIds: opts.onMonitorIds } : {}),
               maintenanceMonitorIdsPromise: maintenanceWindowsPromise.then(
                 (resolvedMaintenance) => resolvedMaintenance.activeMonitorIds,
               ),

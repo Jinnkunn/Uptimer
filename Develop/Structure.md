@@ -1,5 +1,7 @@
 # Structure.md: Repository Structure (Uptimer)
 
+> 当前性能重构与 Free Plan 额度核对见 [Performance-Refactor.md](Performance-Refactor.md)；其中明确区分官方限制、本地证据与云端验收。
+
 本文定义 Uptimer 仓库的目录结构、模块边界与命名约定，用于初始化与后续协作一致性。
 
 ---
@@ -9,13 +11,13 @@
 ```
 .
 ├─ apps/
-│  ├─ web/                      # Cloudflare Pages: React + Vite 前端（管理后台 + 公共状态页）
-│  └─ worker/                   # Cloudflare Workers: Hono API + scheduled 监控引擎
+│  ├─ web/                      # React + Vite 前端（管理后台 + 公共状态页）；默认部署到 Pages，single_worker 模式由 Worker [assets] 提供
+│  └─ worker/                   # Cloudflare Workers: Hono API + scheduled 监控引擎（[assets] 可选托管前端）
 ├─ packages/
 │  ├─ shared/                   # 共享类型/常量/Zod schema（前后端共用）
 │  └─ db/                       # Drizzle schema 与 DB 访问封装（供 worker 使用）
 ├─ Develop/                     # 产品规格、结构、计划、API 参考、发布记录
-├─ .github/workflows/           # CI/CD（Pages + Worker 部署、D1 迁移）
+├─ .github/workflows/           # CI/CD（默认 Pages + Worker；可选 single_worker 部署、D1 迁移）
 ├─ AGENTS.md                    # 代码助手/协作约定
 └─ reference-project/           # 参考项目（只读；不要在此处开发）
 ```
@@ -32,10 +34,14 @@
 
 ```
 apps/worker/
-├─ wrangler.toml                # Worker 配置（D1 binding、cron triggers、Free Plan CPU profile）
+├─ wrangler.toml                # Worker 配置（D1 binding、cron triggers、Free Plan CPU profile；CI 按需注入 [assets]）
 ├─ migrations/                  # D1 SQL migrations（wrangler d1 migrations apply）
 └─ src/
-   ├─ index.ts                  # Worker entry：fetch/scheduled/export default
+   ├─ worker-entry.ts           # Wrangler entry：默认 Worker + SiteCoordinator 导出
+   ├─ runtime-profile.ts         # 显式 Free / Paid 运行配置校验
+   ├─ coordinator.ts            # 单站点 API/调度/发布协调（D1 保持 canonical）
+   ├─ worker-configuration.d.ts # Wrangler 生成的 binding 类型
+   ├─ index.ts                  # Worker fetch/scheduled 业务入口
    ├─ fetch-handler.ts          # fetch 入口拆分，降低 scheduled cold path 负担
    ├─ hono-app.ts               # Hono app 与路由挂载
    ├─ env.ts                    # Env interface（D1 binding、secrets、feature flags）
@@ -54,6 +60,7 @@ apps/worker/
    │  └─ ...
    ├─ scheduler/
    │  ├─ scheduled.ts           # scheduled() 编排、check-batch children、CPU profile
+   │  ├─ paid-crons.json        # Paid 独立 Cron 事件表达式，配置生成与运行时共用
    │  ├─ daily-rollup.ts        # monitor_daily_rollups
    │  ├─ lock.ts / lease-guard.ts
    │  ├─ notifications.ts
@@ -106,6 +113,7 @@ apps/web/
 
 - 与后端共享的类型与 schema 优先从 `packages/shared` 导入，避免前后端“各写一套”。
 - API 请求统一走 `api/client.ts`；不要在组件内散落裸 `fetch`。
+- 前端构建产物（`apps/web/dist`）托管方式取决于部署模式：默认 `pages` 部署到 Cloudflare Pages（`apps/web/public/_worker.js` 代理 `/api/*`）；`UPTIMER_DEPLOY_MODE=single_worker` 时由 Worker `[assets]` 提供，`/api/*` 走 Worker，其余路径静态资源 + SPA fallback。`VITE_API_BASE` 在两种模式下均可默认 `/api/v1`（pages 模式依赖代理或 CI 注入的绝对地址）。
 
 ---
 

@@ -20,6 +20,7 @@ describe('computePublicHomepagePayload', () => {
             id: 1,
             name: 'API',
             type: 'http',
+            display_url: 'https://status.example.com/api',
             group_name: 'Core',
             group_sort_order: 0,
             sort_order: 0,
@@ -99,6 +100,7 @@ describe('computePublicHomepagePayload', () => {
       id: 1,
       name: 'API',
       type: 'http',
+      display_url: 'https://status.example.com/api',
       group_name: 'Core',
       status: 'up',
       is_stale: false,
@@ -330,7 +332,9 @@ describe('computePublicHomepagePayload', () => {
       paused: 0,
       unknown: 0,
     });
-    expect(payload.monitors[0]?.uptime_day_strip).toEqual(baseSnapshot.monitors[0]?.uptime_day_strip);
+    expect(payload.monitors[0]?.uptime_day_strip).toEqual(
+      baseSnapshot.monitors[0]?.uptime_day_strip,
+    );
     expect(payload.monitors[0]?.uptime_30d).toEqual({ uptime_pct: 100 });
   });
 
@@ -811,7 +815,7 @@ describe('computePublicHomepagePayload', () => {
         }),
       },
       {
-        match: (sql) => sql.includes("from incidents") && sql.includes("status = 'resolved'"),
+        match: (sql) => sql.includes('from incidents') && sql.includes("status = 'resolved'"),
         all: () => [
           {
             id: 9,
@@ -1627,7 +1631,7 @@ describe('computePublicHomepagePayload', () => {
         }),
       },
       {
-        match: (sql) => sql.includes("from incidents") && sql.includes("status = 'resolved'"),
+        match: (sql) => sql.includes('from incidents') && sql.includes("status = 'resolved'"),
         all: () => [
           {
             id: 10,
